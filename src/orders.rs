@@ -43,6 +43,12 @@ pub enum Order {
     Radar {
         mode: RadarMode,
     },
+    /// Stay around another group, by its index.
+    Escort {
+        group: usize,
+    },
+    /// Hang chaff between the group and the enemy.
+    ChaffScreen,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +70,7 @@ pub enum Department {
     Sensors,
 }
 
-pub const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive";
+pub const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, escort group 2, chaff screen";
 
 const DIRECTIONS: [(&str, &str); 8] = [
     ("north", "n"),
@@ -80,10 +86,12 @@ const DIRECTIONS: [(&str, &str); 8] = [
 impl Order {
     pub fn department(&self) -> Department {
         match self {
-            Order::MoveBy { .. } | Order::MoveTo { .. } | Order::SetSpeed { .. } | Order::Stop => {
-                Department::Helm
-            }
-            Order::Attack { .. } | Order::CeaseFire => Department::Weapons,
+            Order::MoveBy { .. }
+            | Order::MoveTo { .. }
+            | Order::SetSpeed { .. }
+            | Order::Stop
+            | Order::Escort { .. } => Department::Helm,
+            Order::Attack { .. } | Order::CeaseFire | Order::ChaffScreen => Department::Weapons,
             Order::Radar { .. } => Department::Sensors,
         }
     }
@@ -92,7 +100,7 @@ impl Order {
     pub fn is_instant(&self) -> bool {
         matches!(
             self,
-            Order::SetSpeed { .. } | Order::CeaseFire | Order::Radar { .. }
+            Order::SetSpeed { .. } | Order::CeaseFire | Order::Radar { .. } | Order::ChaffScreen
         )
     }
 }
@@ -128,6 +136,8 @@ impl fmt::Display for Order {
                 RadarMode::Active => write!(f, "radar active"),
                 RadarMode::Passive => write!(f, "radar passive"),
             },
+            Order::Escort { group } => write!(f, "escort group {}", group + 1),
+            Order::ChaffScreen => write!(f, "chaff screen"),
         }
     }
 }
@@ -154,6 +164,15 @@ impl FromStr for Order {
             ["radar", "passive" | "off" | "silent"] | ["go", "silent"] => Ok(Order::Radar {
                 mode: RadarMode::Passive,
             }),
+            ["escort" | "protect", number] | ["escort" | "protect", "group", number] => {
+                let number: usize = number.parse().unwrap_or(0);
+                ensure!(
+                    (1..=limits::GROUPS).contains(&number),
+                    "say which group by its number: escort group 2"
+                );
+                Ok(Order::Escort { group: number - 1 })
+            }
+            ["chaff"] | ["chaff" | "lay" | "fire", "screen" | "rockets"] => Ok(Order::ChaffScreen),
             ["speed", knots] | ["speed", knots, "knots" | "knot" | "kn"] => {
                 let knots = number(knots)?;
                 ensure!(
@@ -295,6 +314,8 @@ mod tests {
             "cease fire",
             "radar active",
             "radar passive",
+            "escort group 3",
+            "chaff screen",
         ] {
             let json = serde_json::to_string(&parse(text)).unwrap();
             assert_eq!(json, format!("\"{text}\""));
@@ -317,6 +338,8 @@ mod tests {
             "speed inf",
             "launch missiles",
             "attack everyone",
+            "escort group 0",
+            "escort everyone",
         ] {
             assert!(text.parse::<Order>().is_err(), "{text}");
         }

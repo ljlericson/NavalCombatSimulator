@@ -11,6 +11,7 @@ use crate::data::{Level, Side};
 use crate::navigation::Seabed;
 use crate::scene::Scene;
 use crate::ship::Ship;
+use crate::taskforce::Area;
 use crate::world_ui::{ENEMY_COLOR, OWN_COLOR, ROUTE_COLOR, SELECTED_COLOR};
 
 /// Width and height on the screen, in points.
@@ -22,11 +23,15 @@ const FURTHEST: f32 = 100_000.0;
 const LAND_PIXELS: usize = 512;
 /// The line ahead of a ship shows where it will be after this many seconds.
 const LEADER: f32 = 180.0;
+/// Seconds until reports from before the battle are worthless.
+const INTEL_LIFE: f32 = 3600.0;
 /// How far from a contact a click may be, in points.
 const CLICK_RADIUS: f32 = 12.0;
 
 const BACKGROUND: Color32 = Color32::from_rgb(6, 18, 20);
 const LINES: Color32 = Color32::from_rgb(38, 78, 74);
+const INTEL_COLOR: Color32 = Color32::from_rgb(230, 150, 90);
+const CHAFF_COLOR: Color32 = Color32::from_rgb(200, 215, 225);
 const WORDS: Color32 = Color32::from_rgb(110, 160, 150);
 
 pub struct RadarScope {
@@ -71,12 +76,22 @@ impl RadarScope {
         self.land_is_current = false;
     }
 
+    /// Zoom out until all of these areas are in view.
+    pub fn cover(&mut self, areas: &[Area], scene: &Scene, command: &Command) {
+        let middle = middle(scene, command);
+        for area in areas {
+            let edge = (area.position - middle).abs().max_element() + area.radius;
+            self.range = self.range.max(edge * 1.2);
+        }
+    }
+
     pub fn show(
         &mut self,
         context: &egui::Context,
         level: &mut Level,
         scene: &mut Scene,
         command: &mut Command,
+        intel: &[Area],
     ) {
         if !self.land_is_current {
             self.land = draw_land(context, &scene.seabed);
@@ -111,7 +126,7 @@ impl RadarScope {
                     scale: self.range * 2.0 / SIZE,
                 };
                 let painter = ui.painter_at(rect);
-                self.paint(&painter, map, scene, command);
+                self.paint(&painter, map, scene, command, intel);
                 click(&response, map, level, scene, command);
                 let hint = if command.is_choosing_place() {
                     "Click where the group should go"
@@ -122,7 +137,14 @@ impl RadarScope {
             });
     }
 
-    fn paint(&self, painter: &egui::Painter, map: Map, scene: &Scene, command: &Command) {
+    fn paint(
+        &self,
+        painter: &egui::Painter,
+        map: Map,
+        scene: &Scene,
+        command: &Command,
+        intel: &[Area],
+    ) {
         painter.rect_filled(map.rect, 4.0, BACKGROUND);
         if let Some((texture, from, to)) = &self.land {
             let place = Rect::from_min_max(map.to_screen(*from), map.to_screen(*to));
@@ -136,6 +158,27 @@ impl RadarScope {
             let stroke = Stroke::new(1.5, SELECTED_COLOR);
             painter.circle_stroke(at, zone.radius / map.scale, stroke);
             label(painter, at, &zone.name, SELECTED_COLOR);
+        }
+
+        // Reports from before the battle fade as they get old.
+        let age = scene.battle.scenario.time / INTEL_LIFE;
+        for area in intel.iter().filter(|_| age < 1.0) {
+            let at = map.to_screen(area.position);
+            let color = INTEL_COLOR.gamma_multiply(1.0 - age * 0.8);
+            let radius = area.radius / map.scale;
+            painter.circle(
+                at,
+                radius,
+                color.gamma_multiply(0.08),
+                Stroke::new(1.0, color),
+            );
+            label(painter, at, &area.name, color);
+        }
+        for cloud in scene.battle.decoys.known_to(Side::Ally, &scene.fleet) {
+            let at = map.to_screen(cloud.position);
+            let radius = (cloud.radius() / map.scale).max(1.5);
+            let color = CHAFF_COLOR.gamma_multiply(0.25 + 0.35 * cloud.strength());
+            painter.circle_filled(at, radius, color);
         }
 
         // How far the selected group can see, and be heard.

@@ -23,6 +23,22 @@ pub enum Role {
     Shell,
     /// Rounds for the automatic last line of defence.
     CloseIn,
+    /// Chaff and flares, fired automatically to lead a missile astray.
+    Decoy,
+    /// Rockets that hang a curtain of chaff in the air, which radar can't see
+    /// through.
+    Screen,
+}
+
+/// How a missile finds its target, or what a decoy imitates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seeker {
+    #[default]
+    Radar,
+    Infrared,
+    /// Only fooled if chaff and flares both work.
+    Both,
 }
 
 /// One type of missile, torpedo or shell. Metres, seconds and kilograms.
@@ -46,7 +62,9 @@ pub struct Munition {
     /// Distance at which it can find a target by itself.
     #[serde(default)]
     pub seeker_range: f32,
-    /// Of those that arrive.
+    #[serde(default)]
+    pub seeker: Seeker,
+    /// Of those that arrive. For decoys, the chance that a salvo fools a missile.
     #[serde(default = "one")]
     pub hit_chance: f32,
     /// How many fit into one launch cell.
@@ -65,6 +83,7 @@ pub enum MountKind {
     Vls,
     Launcher,
     TorpedoTubes,
+    Decoys,
 }
 
 /// A type of gun or launcher.
@@ -102,6 +121,22 @@ pub struct WeaponDef {
     pub capacity: u32,
     /// Munition ids and how many of each.
     pub load: BTreeMap<String, u32>,
+}
+
+impl WeaponDef {
+    /// What loadouts call it.
+    pub fn name(&self) -> &str {
+        self.name.as_ref().unwrap_or(&self.mount)
+    }
+}
+
+/// Another way to fill a ship's mounts, as written in ship.json.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadoutDef {
+    pub name: String,
+    /// What to put into which mount instead. The others stay as they are.
+    pub load: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -203,13 +238,31 @@ impl Arsenal {
         self.munitions[id].clone()
     }
 
-    /// Fails if the ship asks for something that doesn't exist or fit.
-    pub fn equip(&self, ship: &ShipDef) -> anyhow::Result<Equipment> {
+    /// Fails if the ship asks for something that doesn't exist or fit. Without
+    /// a loadout, the mounts hold what is written with them.
+    pub fn equip(&self, ship: &ShipDef, loadout: Option<&str>) -> anyhow::Result<Equipment> {
+        let changes = match loadout {
+            Some(name) => {
+                let found = ship.loadouts.iter().find(|loadout| loadout.name == name);
+                let found =
+                    found.with_context(|| format!("{}: no loadout called '{name}'", ship.name))?;
+                for mount in found.load.keys() {
+                    let known = ship.weapons.iter().any(|weapon| weapon.name() == mount);
+                    ensure!(known, "{}: {name}: there is no '{mount}'", ship.name);
+                }
+                Some(&found.load)
+            }
+            None => None,
+        };
         let mounts = ship
             .weapons
             .iter()
             .map(|weapon| {
-                self.mount(weapon)
+                let mut weapon = weapon.clone();
+                if let Some(load) = changes.and_then(|changes| changes.get(weapon.name())) {
+                    weapon.load.clone_from(load);
+                }
+                self.mount(&weapon)
                     .with_context(|| format!("{}: {}", ship.name, weapon.mount))
             })
             .collect::<anyhow::Result<_>>()?;
@@ -285,6 +338,31 @@ impl Equipment {
     pub fn rounds(&self, munition: &str) -> u32 {
         let working = self.mounts.iter().filter(|mount| mount.working);
         working.map(|mount| mount.rounds(munition)).sum()
+    }
+
+    /// Rounds of everything with this role that can still be fired.
+    pub fn count(&self, role: Role) -> u32 {
+        let stores = self.stores().into_iter();
+        let stores = stores.filter(|(munition, _)| munition.role == role);
+        stores.map(|(_, count)| count).sum()
+    }
+
+    /// Use up rounds with this role that imitate or see like `seeker`.
+    /// Returns as many as there were, up to `wanted`.
+    pub fn take(&mut self, role: Role, seeker: Seeker, wanted: u32) -> Option<(Rc<Munition>, u32)> {
+        let mut found = None;
+        let mut left = wanted;
+        for mount in self.mounts.iter_mut().filter(|mount| mount.working) {
+            for (munition, count) in &mut mount.load {
+                let used = left.min(*count);
+                if munition.role == role && munition.seeker == seeker && used > 0 {
+                    *count -= used;
+                    left -= used;
+                    found = Some(munition.clone());
+                }
+            }
+        }
+        found.map(|munition| (munition, wanted - left))
     }
 
     /// Everything that is still on board and can be fired.

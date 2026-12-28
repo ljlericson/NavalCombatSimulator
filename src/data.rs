@@ -13,7 +13,7 @@ use std::{
 };
 
 use crate::combat::scenario::{BattleDef, Goal};
-use crate::combat::weapons::{Arsenal, RadarDef, WeaponDef};
+use crate::combat::weapons::{Arsenal, LoadoutDef, RadarDef, WeaponDef};
 use crate::orders::{Order, RadarMode};
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -56,6 +56,10 @@ pub struct ShipDef {
     /// Metres per unit in the model file.
     #[serde(default = "one")]
     pub scale: f32,
+    /// Metres `[starboard, up, forward]` to move the model, so that the middle
+    /// of its waterline ends up at the ship's position.
+    #[serde(default)]
+    pub model_offset: [f32; 3],
     /// How deep the ship reaches below the waterline.
     #[serde(default)]
     pub draught: f32,
@@ -77,6 +81,35 @@ pub struct ShipDef {
     /// See `assets/weapons.json` for what can be mounted.
     #[serde(default)]
     pub weapons: Vec<WeaponDef>,
+    /// Other ways to load the weapons, to choose from.
+    #[serde(default)]
+    pub loadouts: Vec<LoadoutDef>,
+    #[serde(default)]
+    pub class: ShipClass,
+    /// Points it takes out of the budget for a task force.
+    #[serde(default = "default_cost")]
+    pub cost: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipClass {
+    /// Can be picked for a task force.
+    #[default]
+    Warship,
+    /// Carries what others need, and has to be protected.
+    Supply,
+}
+
+impl ShipClass {
+    pub fn name(self, count: usize) -> &'static str {
+        match (self, count) {
+            (Self::Warship, 1) => "warship",
+            (Self::Warship, _) => "warships",
+            (Self::Supply, 1) => "supply ship",
+            (Self::Supply, _) => "supply ships",
+        }
+    }
 }
 
 /// Who a naval group fights for. The player commands the allies.
@@ -211,6 +244,9 @@ pub struct ShipPlacement {
     pub ship: String,
     pub position: [f32; 2],
     pub heading: f32,
+    /// One of the ship's loadouts. The standard one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<String>,
     /// Name of the naval group that the ship belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
@@ -257,6 +293,10 @@ fn default_beam() -> f32 {
 
 fn default_speed() -> f32 {
     30.0
+}
+
+fn default_cost() -> u32 {
+    10
 }
 
 fn default_displacement() -> f32 {
@@ -344,9 +384,19 @@ impl Level {
         for ship in &mut self.ships {
             ship.group.take_if(|group| *group == name);
         }
+        // Escort orders say which group they mean by its place in the list.
+        for group in &mut self.groups {
+            group.orders.retain_mut(|order| match order {
+                Order::Escort { group } if *group == index => false,
+                Order::Escort { group } => {
+                    *group -= usize::from(*group > index);
+                    true
+                }
+                _ => true,
+            });
+        }
     }
 
-    /// Does nothing if another group has that name, or it is empty.
     /// Which side a ship starts on. `None` if it isn't in a group.
     pub fn side_of(&self, ship: usize) -> Option<Side> {
         let name = self.ships.get(ship)?.group.as_ref()?;
@@ -354,6 +404,7 @@ impl Level {
         Some(group.side)
     }
 
+    /// Does nothing if another group has that name, or it is empty.
     pub fn rename_group(&mut self, index: usize, name: String) {
         if name.is_empty() || self.groups.iter().any(|group| group.name == name) {
             return;
@@ -434,7 +485,7 @@ impl Catalog {
     /// separately and the affected entries are left out.
     pub fn load() -> (Self, Vec<String>) {
         let mut problems = Vec::new();
-        let ships = read_folders(SHIPS_DIR, "ship.json", &mut problems);
+        let ships: BTreeMap<String, ShipDef> = read_folders(SHIPS_DIR, "ship.json", &mut problems);
         let terrains = read_folders(TERRAIN_DIR, "terrain.json", &mut problems);
         let biomes = read_json(Path::new(BIOMES_FILE)).unwrap_or_else(|e| {
             problems.push(format!("{e:#}"));
@@ -445,8 +496,11 @@ impl Catalog {
             Arsenal::default()
         });
         for ship in ships.values() {
-            if let Err(e) = arsenal.equip(ship) {
-                problems.push(format!("{e:#}"));
+            let loadouts = ship.loadouts.iter().map(|l| Some(l.name.as_str()));
+            for loadout in std::iter::once(None).chain(loadouts) {
+                if let Err(e) = arsenal.equip(ship, loadout) {
+                    problems.push(format!("{e:#}"));
+                }
             }
         }
         let catalog = Self {
@@ -557,7 +611,8 @@ mod tests {
                     .all(|s| catalog.ships.contains_key(&s.ship))
             );
             let battle = level.battle.clone().unwrap_or_default();
-            assert_eq!(battle.problems(&level), Vec::<String>::new(), "{name}");
+            let problems = battle.problems(&level, &catalog);
+            assert_eq!(problems, Vec::<String>::new(), "{name}");
             for land in &level.land {
                 assert!(catalog.terrains.contains_key(&land.terrain));
                 assert!(catalog.biomes.contains_key(&land.biome));
@@ -571,6 +626,7 @@ mod tests {
             ship: "a".into(),
             position: [1.5, -20.0],
             heading: 90.0,
+            loadout: Some("Strike".into()),
             group: Some("Red".into()),
         };
         let group = GroupDef {

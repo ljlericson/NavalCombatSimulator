@@ -12,6 +12,7 @@ const MOST: usize = 12_000;
 const SMOKE: Vec3 = Vec3::new(0.75, 0.76, 0.78);
 const SOOT: Vec3 = Vec3::new(0.07, 0.07, 0.075);
 const FLAME: Vec3 = Vec3::new(6.0, 2.6, 0.7);
+const CHAFF: Vec3 = Vec3::new(0.9, 0.92, 0.95);
 const FOAM: Vec3 = Vec3::new(0.85, 0.9, 0.93);
 
 struct Particle {
@@ -28,6 +29,8 @@ struct Particle {
     life: f32,
     /// Metres per second squared, downwards.
     weight: f32,
+    /// Appears slowly instead of at once.
+    gradual: bool,
 }
 
 pub struct Effects {
@@ -80,6 +83,7 @@ impl Effects {
             age: 0.0,
             life: 6.0 + 14.0 * strength,
             weight: 0.0,
+            gradual: false,
         });
     }
 
@@ -98,6 +102,7 @@ impl Effects {
                 age: 0.0,
                 life: dt * 1.2,
                 weight: 0.0,
+                gradual: false,
             });
         }
     }
@@ -114,6 +119,7 @@ impl Effects {
             age: 0.0,
             life: dt * 1.2,
             weight: 0.0,
+            gradual: false,
         });
     }
 
@@ -131,6 +137,7 @@ impl Effects {
                 age: 0.0,
                 life: 9.0,
                 weight: 0.0,
+                gradual: false,
             });
         }
         self.flash(position, 12.0, 0.4);
@@ -148,6 +155,89 @@ impl Effects {
             age: 0.0,
             life,
             weight: 0.0,
+            gradual: false,
+        });
+    }
+
+    /// A bit of a chaff screen. Call it about once a second for each cloud.
+    pub fn chaff(&mut self, position: Vec3, strength: f32) {
+        let velocity = self.scatter() * 0.8 - Vec3::Y * 0.4;
+        self.add(Particle {
+            position,
+            velocity,
+            size: 190.0,
+            growth: 3.0,
+            color: CHAFF,
+            opacity: 0.12 + 0.2 * strength,
+            glow: 0.0,
+            age: 0.0,
+            life: 26.0,
+            weight: 0.0,
+            gradual: true,
+        });
+    }
+
+    /// Decoys fired from a ship that open at `bloom`.
+    pub fn decoys(&mut self, from: Vec3, bloom: Vec3, chaff: bool, flares: bool) {
+        self.rocket(from, bloom, 1.5);
+        if chaff {
+            for _ in 0..12 {
+                let velocity = self.scatter() * 6.0;
+                self.add(Particle {
+                    position: bloom,
+                    velocity,
+                    size: 14.0,
+                    growth: 3.0,
+                    color: CHAFF,
+                    opacity: 0.6,
+                    glow: 0.0,
+                    age: 0.0,
+                    life: 14.0,
+                    weight: 0.3,
+                    gradual: false,
+                });
+            }
+        }
+        if flares {
+            for _ in 0..8 {
+                let velocity = self.scatter() * 14.0 + Vec3::Y * 10.0;
+                self.add(Particle {
+                    position: bloom,
+                    velocity,
+                    size: 3.0,
+                    growth: 0.0,
+                    color: FLAME * 1.5,
+                    opacity: 1.0,
+                    glow: 1.0,
+                    age: 0.0,
+                    life: 7.0,
+                    weight: 3.5,
+                    gradual: false,
+                });
+            }
+        }
+    }
+
+    /// The trail of a small rocket that needs `time` seconds.
+    pub fn rocket(&mut self, from: Vec3, to: Vec3, time: f32) {
+        // Thrown up so that it is at the right height at the end.
+        let weight = 9.81;
+        let time = time.max(0.5);
+        let velocity = (to - from) / time + Vec3::Y * weight * time * 0.5;
+        self.flash(from, 5.0, 0.25);
+        self.puff(from, 0.5);
+        self.add(Particle {
+            position: from,
+            velocity,
+            size: 1.6,
+            growth: 0.0,
+            color: FLAME,
+            opacity: 1.0,
+            glow: 1.0,
+            age: 0.0,
+            life: time,
+            weight,
+            gradual: false,
         });
     }
 
@@ -176,6 +266,7 @@ impl Effects {
                 age: 0.0,
                 life: if hot { 0.9 } else { 7.0 },
                 weight: 0.0,
+                gradual: false,
             });
         }
     }
@@ -195,6 +286,7 @@ impl Effects {
                 age: 0.0,
                 life: 3.0,
                 weight: 9.81,
+                gradual: false,
             });
         }
     }
@@ -212,6 +304,7 @@ impl Effects {
             age: 0.0,
             life: 14.0,
             weight: 0.0,
+            gradual: false,
         });
     }
 
@@ -229,6 +322,7 @@ impl Effects {
             age: 0.0,
             life: 25.0,
             weight: 0.0,
+            gradual: false,
         });
         self.flash(position, 5.0 * strength, 0.25);
     }
@@ -247,6 +341,7 @@ impl Effects {
             age: 0.0,
             life: 0.1,
             weight: 0.0,
+            gradual: false,
         });
     }
 }
@@ -317,11 +412,16 @@ impl EffectsRenderer {
             .map(|(_, p)| {
                 let left = 1.0 - p.age / p.life;
                 let flicker = p.life < 0.1; // redrawn in every step
+                let shown = if p.gradual {
+                    (p.age / p.life * 5.0).min(1.0)
+                } else {
+                    1.0
+                };
                 Instance {
                     position: p.position.to_array(),
                     size: p.size,
                     color: p.color.to_array(),
-                    opacity: p.opacity * if flicker { 1.0 } else { left },
+                    opacity: p.opacity * shown * if flicker { 1.0 } else { left },
                     glow: p.glow,
                 }
             })

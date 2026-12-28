@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use crate::camera::Camera;
 use crate::combat::Battle;
 use crate::combat::scenario::BattleDef;
-use crate::data::{Level, Side};
+use crate::data::{Catalog, Level, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
 use crate::fleet::Fleet;
@@ -42,7 +42,7 @@ impl ObjectId {
 /// One thing in the world. Many objects can share a model.
 pub struct Object {
     pub model: Rc<Model>,
-    /// Where the model's own origin goes. For ships that is the waterline.
+    /// Where the model's own origin goes.
     pub position: Vec3,
     pub rotation: Quat,
     pub scale: f32,
@@ -72,7 +72,8 @@ pub fn heading_rotation(degrees: f32) -> Quat {
 pub struct Contents {
     pub lands: Vec<Land>,
     /// Each ship with the object that shows it. The object's rotation is the one
-    /// that makes the model point north.
+    /// that makes the model point north, and its position is where the model's
+    /// origin is on a ship that points north.
     pub ships: Vec<(Ship, Object)>,
 }
 
@@ -80,6 +81,7 @@ pub struct Contents {
 struct Hull {
     object: ObjectId,
     model_rotation: Quat,
+    model_position: Vec3,
 }
 
 /// The sea is at height 0. One unit is one metre.
@@ -135,11 +137,12 @@ impl Scene {
         self.hulls.clear();
         let mut ships = Vec::new();
         for (ship, object) in contents.ships {
-            let model_rotation = object.rotation;
+            let (model_rotation, model_position) = (object.rotation, object.position);
             let object = self.insert(object);
             self.hulls.push(Hull {
                 object,
                 model_rotation,
+                model_position,
             });
             ships.push(ship);
         }
@@ -159,7 +162,7 @@ impl Scene {
 
     /// Take over groups and rules that were edited while the game goes on.
     /// Returns what is wrong with them.
-    pub fn apply_groups(&mut self, level: &Level) -> Vec<String> {
+    pub fn apply_groups(&mut self, level: &Level, catalog: &Catalog) -> Vec<String> {
         let state = |fleet: &Fleet| -> Vec<_> {
             let groups = fleet.groups.iter();
             groups.map(|g| (g.side, g.members.clone())).collect()
@@ -167,7 +170,7 @@ impl Scene {
         let before = state(&self.fleet);
         let mut problems = self.fleet.set_groups(level);
         let rules = level.battle.clone().unwrap_or_default();
-        problems.extend(rules.problems(level));
+        problems.extend(rules.problems(level, catalog));
         if state(&self.fleet) != before {
             self.battle.fire.reset();
         }
@@ -351,8 +354,9 @@ impl Scene {
     fn place_ships(&mut self) {
         for (ship, hull) in self.fleet.ships.iter().zip(&self.hulls) {
             if let Some(object) = self.objects.get_mut(&hull.object) {
-                object.position = ship.world_position();
-                object.rotation = ship.world_rotation() * hull.model_rotation;
+                let rotation = ship.world_rotation();
+                object.position = ship.world_position() + rotation * hull.model_position;
+                object.rotation = rotation * hull.model_rotation;
             }
             if ship.is_gone() && self.objects.remove(&hull.object).is_some() {
                 self.events.push(GameEvent::ObjectDespawned(hull.object));
@@ -386,6 +390,7 @@ mod tests {
             max_speed: 15.0,
             turning_radius: 250.0,
             displacement: 8000.0,
+            class: Default::default(),
         };
         let sea = Sea::now(&scene.environment);
         (Ship::new(hull, 0, Vec2::ZERO, 0.0, &sea), object())

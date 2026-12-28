@@ -1,0 +1,36 @@
+{
+  "name": "Supply ship",
+  "model": "../../models/container_ship/scene.gltf",
+  "model_heading": 90,
+  "model_offset": [
+    0,
+    -9.5,
+    -27.1
+  ],
+  "scale": 2.2,
+  "draught": 9.5,
+  "length": 200,
+  "beam": 28,
+  "max_speed": 20,
+  "turning_radius": 600,
+  "displacement": 33000,
+  "class": "supply",
+  "cost": 10,
+  "weapons": [
+    {
+      "mount": "mk36",
+      "name": "Decoy launchers",
+      "position": [
+        0,
+        26,
+        -4
+      ],
+      "capacity": 40,
+      "load": {
+        "chaff": 18,
+        "flare": 12,
+        "chaff_rocket": 10
+      }
+    }
+  ]
+}

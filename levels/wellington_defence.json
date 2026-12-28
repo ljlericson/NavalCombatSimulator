@@ -107,6 +107,15 @@
       ],
       "heading": 350,
       "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        11100,
+        45900
+      ],
+      "heading": 350,
+      "group": "Red two"
     }
   ],
   "groups": [

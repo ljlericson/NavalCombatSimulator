@@ -1,0 +1,201 @@
+{
+  "name": "Escort: convoy",
+  "sea_state": 4,
+  "weather": {
+    "cloud_coverage": 0.6,
+    "cloud_base": 900,
+    "visibility_km": 22,
+    "sun_heading": 110,
+    "sun_elevation": 28
+  },
+  "ships": [
+    {
+      "ship": "supply",
+      "position": [
+        -34000,
+        4000
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        4500
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        3500
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -31000,
+        3000
+      ],
+      "heading": 90,
+      "group": "Close escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -31000,
+        5000
+      ],
+      "heading": 90,
+      "group": "Close escort",
+      "loadout": "Air defence"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -24000,
+        -3000
+      ],
+      "heading": 90,
+      "group": "Screen"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -24500,
+        -4000
+      ],
+      "heading": 90,
+      "group": "Screen"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        14000,
+        -24000
+      ],
+      "heading": 200,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        15000,
+        -24000
+      ],
+      "heading": 200,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        12000,
+        27000
+      ],
+      "heading": 340,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        13000,
+        27400
+      ],
+      "heading": 340,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Convoy",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 15,
+      "orders": [
+        "move to 34000 0"
+      ]
+    },
+    {
+      "name": "Close escort",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": [
+        "escort group 1"
+      ]
+    },
+    {
+      "name": "Screen",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": [
+        "move to 6000 -3000"
+      ]
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Three supply ships have to cross 70 km of open sea to the east. Raiders are out there and will go for them first. The supply ships have nothing but decoys to defend themselves, so keep your escorts close enough to shoot down what is fired at them, and find the raiders before they find the convoy.",
+    "zones": [
+      {
+        "name": "Exit",
+        "position": [
+          34000,
+          0
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "reach",
+          "zone": "Exit",
+          "share": 0.5,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 240
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 40,
+      "enemy_points": 40
+    },
+    "intel": "rough"
+  },
+  "land": []
+}

@@ -4,10 +4,11 @@
 
 use glam::{Vec2, Vec3};
 
+use crate::combat::decoys::Decoys;
 use crate::combat::projectiles::Projectile;
 use crate::combat::random::Random;
 use crate::combat::weapons::Role;
-use crate::data::Side;
+use crate::data::{ShipClass, Side};
 use crate::fleet::Fleet;
 use crate::navigation::Seabed;
 use crate::ship::Ship;
@@ -26,6 +27,8 @@ const LOOKOUT: f32 = 0.6;
 /// Metres at which lookouts see a missile, and sonar hears a torpedo.
 const MISSILE_IN_SIGHT: f32 = 7000.0;
 const TORPEDO_HEARD: f32 = 5000.0;
+/// Metres within which the echo shows what kind of ship it is.
+const RECOGNISED: f32 = 20_000.0;
 /// Metres per second by which a contact may have moved while unseen.
 const DRIFT: f32 = 12.0;
 /// Contacts with a larger error than this are given up. Has to be more than the
@@ -57,6 +60,8 @@ pub struct Contact {
     /// Seconds since it was last observed.
     pub age: f32,
     pub source: Source,
+    /// What kind of ship it is, once that has been made out.
+    pub class: Option<ShipClass>,
     /// Which way the guess is wrong. Length up to 1.
     bias: Vec2,
 }
@@ -71,6 +76,7 @@ pub struct Picture {
 struct Observation {
     source: Source,
     error: f32,
+    recognised: bool,
 }
 
 impl Picture {
@@ -84,12 +90,14 @@ impl Picture {
 
     /// Look around. `dt` is the time since the last look. Returns the ids of
     /// new contacts.
+    #[allow(clippy::too_many_arguments, reason = "all of it limits the view")]
     pub fn update(
         &mut self,
         side: Side,
         dt: f32,
         fleet: &Fleet,
         seabed: &Seabed,
+        decoys: &Decoys,
         visibility: f32,
         random: &mut Random,
     ) -> Vec<u32> {
@@ -103,7 +111,7 @@ impl Picture {
             if fleet.side_of(index) != Some(side.other()) || ship.damage.is_lost() {
                 continue;
             }
-            let Some(seen) = observe(side, index, fleet, seabed, visibility) else {
+            let Some(seen) = observe(side, index, fleet, seabed, decoys, visibility) else {
                 continue;
             };
             let known = self.contacts.iter_mut().find(|c| c.ship == index);
@@ -120,11 +128,15 @@ impl Picture {
                         error: f32::MAX,
                         age: 0.0,
                         source: seen.source,
+                        class: None,
                         bias: Vec2::from_angle(random.range(0.0, 6.28)) * random.range(0.3, 1.0),
                     });
                     self.contacts.last_mut().expect("just added")
                 }
             };
+            if seen.recognised {
+                contact.class = Some(ship.hull.class);
+            }
             if seen.error > contact.error {
                 continue; // what is known already is better
             }
@@ -153,6 +165,7 @@ fn observe(
     target: usize,
     fleet: &Fleet,
     seabed: &Seabed,
+    decoys: &Decoys,
     visibility: f32,
 ) -> Option<Observation> {
     let ship = &fleet.ships[target];
@@ -178,16 +191,28 @@ fn observe(
             continue;
         }
         let range = observer.equipment.radar.as_ref().map_or(0.0, |r| r.range);
-        let mut offer = |source, error: f32| {
+        let mut offer = |source, error: f32, recognised: bool| {
+            let known = best.as_ref().is_some_and(|best| best.recognised);
             if best.as_ref().is_none_or(|best| error < best.error) {
-                best = Some(Observation { source, error });
+                best = Some(Observation {
+                    source,
+                    error,
+                    recognised: recognised || known,
+                });
             }
         };
-        if fleet.radar_on(index) && distance < horizon.min(range) {
-            offer(Source::Radar, 25.0 + distance * 0.002);
+        if fleet.radar_on(index)
+            && distance < horizon.min(range)
+            && !decoys.blocks(observer.position, ship.position)
+        {
+            offer(
+                Source::Radar,
+                25.0 + distance * 0.002,
+                distance < RECOGNISED,
+            );
         }
         if distance < horizon.min(visibility * LOOKOUT) {
-            offer(Source::Visual, 50.0 + distance * 0.015);
+            offer(Source::Visual, 50.0 + distance * 0.015, true);
         }
         if emits {
             heard.push(way);
@@ -207,6 +232,8 @@ fn observe(
         let crossing = nearest * BEARING_ERROR / widest.max(1e-4);
         best = Some(Observation {
             source: Source::Passive,
+            // Each type of radar sounds different.
+            recognised: true,
             error: crossing.clamp(nearest * BEARING_ERROR, nearest * GUESS),
         });
     }
@@ -280,7 +307,9 @@ mod tests {
 
     fn look(side: Side, fleet: &Fleet, seabed: &Seabed) -> Picture {
         let mut picture = Picture::default();
-        picture.update(side, 1.0, fleet, seabed, 20_000.0, &mut Random::new(3));
+        let decoys = Decoys::default();
+        let mut random = Random::new(3);
+        picture.update(side, 1.0, fleet, seabed, &decoys, 20_000.0, &mut random);
         picture
     }
 
@@ -317,7 +346,16 @@ mod tests {
         let mut picture = Picture::default();
         let (seabed, mut random) = (Seabed::default(), Random::new(3));
         for _ in 0..20 {
-            picture.update(Side::Ally, 1.0, &fleet, &seabed, 20_000.0, &mut random);
+            let clear = Decoys::default();
+            picture.update(
+                Side::Ally,
+                1.0,
+                &fleet,
+                &seabed,
+                &clear,
+                20_000.0,
+                &mut random,
+            );
         }
         assert_eq!(picture.contacts.len(), 1);
         assert_eq!(picture.contacts[0].id, 1);
@@ -334,7 +372,8 @@ mod tests {
         let sea = Seabed::default();
         let mut later = |seconds: usize| {
             for _ in 0..seconds {
-                picture.update(Side::Ally, 1.0, &fleet, &sea, 20_000.0, &mut random);
+                let clear = Decoys::default();
+                picture.update(Side::Ally, 1.0, &fleet, &sea, &clear, 20_000.0, &mut random);
             }
             picture.contacts.first().map(|contact| contact.error)
         };

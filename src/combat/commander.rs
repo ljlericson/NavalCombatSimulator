@@ -13,8 +13,8 @@ use crate::combat::projectiles::{Projectiles, Target};
 use crate::combat::random::Random;
 use crate::combat::scenario::{Goal, Scenario};
 use crate::combat::sensors::{Contact, Picture};
-use crate::combat::weapons::Role;
-use crate::data::{Side, limits};
+use crate::combat::weapons::{MountKind, Role};
+use crate::data::{ShipClass, Side, limits};
 use crate::fleet::{Fleet, When};
 use crate::orders::{Order, RadarMode};
 
@@ -28,6 +28,10 @@ const ALERT: f32 = 240.0;
 /// While searching, the radar is on for a part of each period.
 const SWEEP_PERIOD: f32 = 900.0;
 const SWEEP: f32 = 120.0;
+/// Seconds from one chaff screen to the next.
+const SCREEN_INTERVAL: f32 = 480.0;
+/// How much closer supply ships seem to those who hunt them.
+const APPETITE: f32 = 0.25;
 /// Distance to keep from the enemy while there are missiles left.
 const STAND_OFF: f32 = 28_000.0;
 const GUN_FIGHT: f32 = 14_000.0;
@@ -49,6 +53,8 @@ pub enum Intent {
     Search,
     /// Go to the place that the battle is about, and stay there.
     Secure,
+    /// Stay with the supply ships of its own side.
+    Guard,
     /// Close in and fire.
     Attack,
     /// Get away to save what is left.
@@ -63,12 +69,24 @@ pub struct Situation {
     pub contacts: usize,
     /// Share of the side's ships that are out of action.
     pub losses: f32,
+    /// Does the group have weapons to attack with?
+    pub armed: bool,
+    /// Are there supply ships that this group should protect?
+    pub has_charge: bool,
+    /// Has it found the supply ships that it is supposed to sink?
+    pub has_prey: bool,
 }
 
 /// The rules for picking an intent.
 pub fn choose_intent(situation: &Situation) -> Intent {
-    if situation.losses > 0.5 && !situation.has_objective {
+    if !situation.armed && !situation.has_objective {
         Intent::Withdraw
+    } else if situation.losses > 0.5 && !situation.has_objective && !situation.has_charge {
+        Intent::Withdraw
+    } else if situation.has_charge {
+        Intent::Guard
+    } else if situation.armed && situation.has_prey {
+        Intent::Attack
     } else if situation.has_objective {
         Intent::Secure // still fires at whatever it finds on the way
     } else if situation.contacts > 0 {
@@ -84,6 +102,8 @@ struct GroupState {
     /// When each contact was last attacked.
     attacked: Vec<(u32, f32)>,
     alert_until: f32,
+    /// When a chaff screen makes sense again.
+    next_screen: f32,
 }
 
 pub struct Commander {
@@ -128,20 +148,69 @@ impl Commander {
             }
             let center = fleet.center(group).unwrap_or_default();
             let missiles = missiles_left(fleet, group);
+            let charge = self.charge(fleet, group, scenario);
+            let hunting = self.hunts_supplies(scenario);
+            let is_prey = |c: &Contact| hunting && c.class == Some(ShipClass::Supply);
+            let armed = is_armed(fleet, group);
             let situation = Situation {
                 has_objective: self.objective(fleet, group, scenario).is_some(),
                 contacts: picture.contacts.len(),
                 losses: scenario.losses(self.side, fleet),
+                armed,
+                has_charge: charge.is_some(),
+                has_prey: picture.contacts.iter().any(is_prey),
             };
             let intent = choose_intent(&situation);
-            self.carry_out(
-                intent, group, center, missiles, fleet, picture, scenario, random,
-            );
-            self.use_radar(group, fleet, picture, projectiles);
-            if intent != Intent::Withdraw {
-                self.attack(group, center, fleet, picture, projectiles);
+            let nearest = nearest_contact(picture, center, hunting);
+            if let (Intent::Guard, Some(charge)) = (intent, charge) {
+                self.groups[group].course = None;
+                if fleet.groups[group].escorting() != Some(charge) {
+                    fleet.give(group, Order::Escort { group: charge }, When::Now);
+                }
+            } else {
+                self.carry_out(
+                    intent, group, center, missiles, fleet, nearest, scenario, random,
+                );
+            }
+            self.use_screen(intent, group, center, fleet, nearest, projectiles);
+            self.use_radar(intent, group, fleet, picture, projectiles);
+            if intent != Intent::Withdraw && armed {
+                self.attack(group, center, fleet, picture, projectiles, hunting);
             }
         }
+    }
+
+    /// Does this side win by sinking supply ships?
+    fn hunts_supplies(&self, scenario: &Scenario) -> bool {
+        scenario.battle.goals.iter().any(|goal| {
+            let only = match &goal.goal {
+                Goal::Destroy { only, .. } => *only,
+                _ => None,
+            };
+            goal.side == self.side && only == Some(ShipClass::Supply)
+        })
+    }
+
+    /// The group with supply ships that this group should stay with. Every
+    /// second group of warships goes ahead to the objective instead.
+    fn charge(&self, fleet: &Fleet, group: usize, scenario: &Scenario) -> Option<usize> {
+        let matters = scenario.battle.goals.iter().any(|goal| {
+            let only = match &goal.goal {
+                Goal::Reach { only, .. } | Goal::Hold { only, .. } => *only,
+                _ => None,
+            };
+            goal.side == self.side && only == Some(ShipClass::Supply)
+        });
+        if !matters || fleet.has_class(group, ShipClass::Supply) {
+            return None;
+        }
+        let own =
+            |g: usize| fleet.groups[g].side == self.side && !fleet.groups[g].members.is_empty();
+        let warships = |g: &usize| own(*g) && !fleet.has_class(*g, ShipClass::Supply);
+        if (0..group).filter(warships).count() % 2 == 1 {
+            return None;
+        }
+        (0..fleet.groups.len()).find(|&g| own(g) && fleet.has_class(g, ShipClass::Supply))
     }
 
     /// The place that this side has to reach, hold or keep the other out of.
@@ -169,13 +238,13 @@ impl Commander {
         center: Vec2,
         missiles: u32,
         fleet: &mut Fleet,
-        picture: &Picture,
+        nearest: Option<&Contact>,
         scenario: &Scenario,
         random: &mut Random,
     ) {
-        let nearest = nearest_contact(picture, center);
         let idle = fleet.groups[group].orders().next().is_none();
         let destination = match intent {
+            Intent::Guard => None,
             Intent::Secure => self.objective(fleet, group, scenario),
             Intent::Attack => nearest.map(|contact| {
                 let keep = if missiles > 0 { STAND_OFF } else { GUN_FIGHT };
@@ -207,9 +276,48 @@ impl Commander {
         }
     }
 
+    /// Chaff hides a group that gets away, and one that can't defend itself.
+    fn use_screen(
+        &mut self,
+        intent: Intent,
+        group: usize,
+        center: Vec2,
+        fleet: &mut Fleet,
+        nearest: Option<&Contact>,
+        projectiles: &Projectiles,
+    ) {
+        if self.time < self.groups[group].next_screen {
+            return;
+        }
+        let left = |role: Role| -> u32 {
+            let members = fleet.groups[group].members.iter();
+            members
+                .map(|&ship| fleet.ships[ship].equipment.count(role))
+                .sum()
+        };
+        let watched = nearest.is_some_and(|contact| {
+            contact.age < 60.0 && contact.position.distance(center) < RADAR_REACH
+        });
+        let attacked = || {
+            projectiles.flying.iter().any(|p| {
+                p.side != self.side
+                    && p.is_noticed_by(self.side)
+                    && p.munition.role == Role::AntiShip
+                    && p.flat().distance(center) < RADAR_REACH
+            })
+        };
+        let wanted =
+            (intent == Intent::Withdraw && watched) || (left(Role::Interceptor) == 0 && attacked());
+        if wanted && left(Role::Screen) > 0 {
+            self.groups[group].next_screen = self.time + SCREEN_INTERVAL;
+            fleet.give(group, Order::ChaffScreen, When::Now);
+        }
+    }
+
     /// Radar finds the enemy, but also shows the enemy where to find us.
     fn use_radar(
         &mut self,
+        intent: Intent,
         group: usize,
         fleet: &mut Fleet,
         picture: &Picture,
@@ -228,7 +336,7 @@ impl Commander {
         let needs_look = picture.contacts.iter().any(|contact| {
             let distance = contact.position.distance(center);
             let enough = if distance < CLOSE { 200.0 } else { 5000.0 };
-            distance < RADAR_REACH && contact.error > enough
+            intent != Intent::Withdraw && distance < RADAR_REACH && contact.error > enough
         });
         // Groups take turns, so that somebody is looking more of the time.
         let turn = (self.time + group as f32 * SWEEP * 1.5) % SWEEP_PERIOD;
@@ -251,6 +359,7 @@ impl Commander {
         fleet: &mut Fleet,
         picture: &Picture,
         projectiles: &Projectiles,
+        hunting: bool,
     ) {
         if fleet.groups[group].attack.is_some() {
             return;
@@ -288,7 +397,7 @@ impl Commander {
             .iter()
             .filter(|c| c.age < 90.0 && !recently(c) && !under_fire(c) && place(c))
             .min_by(|a, b| {
-                let distance = |c: &Contact| c.position.distance(center);
+                let distance = |c: &Contact| attraction(c, center, hunting);
                 distance(a).total_cmp(&distance(b))
             })
             .map(|contact| contact.id);
@@ -342,9 +451,22 @@ fn missiles_left(fleet: &Fleet, group: usize) -> u32 {
         .sum()
 }
 
-fn nearest_contact(picture: &Picture, from: Vec2) -> Option<&Contact> {
+fn is_armed(fleet: &Fleet, group: usize) -> bool {
+    let members = fleet.groups[group].members.iter();
+    members
+        .flat_map(|&ship| &fleet.ships[ship].equipment.mounts)
+        .any(|mount| !matches!(mount.kind, MountKind::Decoys | MountKind::Ciws))
+}
+
+/// How far away a contact is. Prey seems closer than it is.
+fn attraction(contact: &Contact, from: Vec2, hunting: bool) -> f32 {
+    let prey = hunting && contact.class == Some(ShipClass::Supply);
+    contact.position.distance(from) * if prey { APPETITE } else { 1.0 }
+}
+
+fn nearest_contact(picture: &Picture, from: Vec2, hunting: bool) -> Option<&Contact> {
     picture.contacts.iter().min_by(|a, b| {
-        let distance = |contact: &Contact| contact.position.distance(from);
+        let distance = |contact: &Contact| attraction(contact, from, hunting);
         distance(a).total_cmp(&distance(b))
     })
 }

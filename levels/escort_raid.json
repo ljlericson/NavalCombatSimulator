@@ -1,0 +1,195 @@
+{
+  "name": "Escort: convoy raid",
+  "sea_state": 4,
+  "weather": {
+    "cloud_coverage": 0.5,
+    "cloud_base": 1200,
+    "visibility_km": 26,
+    "sun_heading": 200,
+    "sun_elevation": 22
+  },
+  "ships": [
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        24000,
+        24000
+      ],
+      "heading": 300,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        24800,
+        24600
+      ],
+      "heading": 300,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        28000,
+        -20000
+      ],
+      "heading": 250,
+      "group": "Bravo"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        28800,
+        -20600
+      ],
+      "heading": 250,
+      "group": "Bravo"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34000,
+        0
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        500
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        -500
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -31000,
+        -1500
+      ],
+      "heading": 90,
+      "group": "Red escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -31000,
+        1500
+      ],
+      "heading": 90,
+      "group": "Red escort",
+      "loadout": "Air defence"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -25000,
+        4000
+      ],
+      "heading": 90,
+      "group": "Red screen"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -25800,
+        4600
+      ],
+      "heading": 90,
+      "group": "Red screen"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red convoy",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 15,
+      "orders": []
+    },
+    {
+      "name": "Red escort",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red screen",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "An enemy convoy is crossing from west to east under escort. Without its supplies the enemy can't go on. Sink the supply ships before they get through. The escorts only matter if they are in your way.",
+    "zones": [
+      {
+        "name": "Exit",
+        "position": [
+          34000,
+          0
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "reach",
+          "zone": "Exit",
+          "share": 0.5,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 40,
+      "enemy_points": 40
+    },
+    "intel": "good"
+  },
+  "land": []
+}

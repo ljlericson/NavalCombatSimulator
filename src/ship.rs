@@ -6,7 +6,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::combat::damage::{Damage, SINKING_TIME};
 use crate::combat::weapons::Equipment;
-use crate::data::ShipDef;
+use crate::data::{ShipClass, ShipDef};
 use crate::navigation::{Chart, Seabed};
 use crate::scene::Ray;
 use crate::wake::{Pose, Wake};
@@ -36,6 +36,7 @@ pub struct Hull {
     pub turning_radius: f32,
     /// Tonnes.
     pub displacement: f32,
+    pub class: ShipClass,
 }
 
 impl Hull {
@@ -47,6 +48,7 @@ impl Hull {
             max_speed: ship.max_speed.clamp(1.0, 80.0) * KNOT,
             turning_radius: ship.turning_radius.clamp(10.0, 3000.0),
             displacement: ship.displacement.clamp(50.0, 700_000.0),
+            class: ship.class,
         }
     }
 }
@@ -510,6 +512,7 @@ mod tests {
             max_speed: 15.0,
             turning_radius: 250.0,
             displacement: 8000.0,
+            class: ShipClass::Warship,
         }
     }
 

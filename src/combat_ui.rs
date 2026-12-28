@@ -10,9 +10,10 @@ use crate::combat::fire_control::{Plan, Purpose, Request};
 use crate::combat::scenario::Scenario;
 use crate::combat::sensors::{Contact, Source};
 use crate::command::Command;
-use crate::data::{Level, Side};
+use crate::data::{Catalog, Level, ShipClass, Side};
 use crate::dev_menu::{Change, WARNING};
 use crate::events::GameEvent;
+use crate::planning_ui::{Planning, Start};
 use crate::radar_ui::RadarScope;
 use crate::scene::Scene;
 use crate::world_ui::{ENEMY_COLOR, OWN_COLOR, SELECTED_COLOR, Viewport};
@@ -25,8 +26,23 @@ pub struct BattleUi {
     /// What the player wants instead of the recommendation: munition and count,
     /// by request.
     choices: HashMap<u32, (String, u32)>,
-    briefing: bool,
+    /// Open until the battle begins.
+    planning: Option<Planning>,
+    /// The choices of the battle that is going on, to offer them again.
+    planned: Option<Planning>,
     result: Option<Side>,
+}
+
+/// What the app has to do after the player decided something.
+#[derive(Default)]
+pub enum Decision {
+    #[default]
+    None,
+    Edited(Change),
+    /// Play this level, made from the one that is open.
+    Deploy(Box<Level>),
+    /// Start from the beginning.
+    Again,
 }
 
 impl BattleUi {
@@ -34,16 +50,37 @@ impl BattleUi {
         Self {
             radar: RadarScope::new(),
             choices: HashMap::new(),
-            briefing: false,
+            planning: None,
+            planned: None,
             result: None,
         }
     }
 
     /// A level was opened. The battle waits until the briefing has been read.
-    pub fn open(&mut self, scene: &mut Scene) {
-        self.briefing = scene.fleet.has_enemies();
-        scene.paused = self.briefing;
+    pub fn open(&mut self, level: &Level, catalog: &Catalog, scene: &mut Scene) {
+        self.planning = None;
+        if scene.fleet.has_enemies() {
+            let last = self.planned.take();
+            self.planning = Some(Planning::new(level, catalog, &scene.seabed, last));
+        }
+        scene.paused = self.planning.is_some();
         scene.time_scale = 1.0;
+    }
+
+    /// The picked ships are in place.
+    pub fn begin(&mut self, planning: Option<Planning>, scene: &mut Scene) {
+        self.planning = None;
+        self.planned = planning;
+        scene.paused = false;
+    }
+
+    pub fn take_planning(&mut self) -> Option<Planning> {
+        self.planning.take()
+    }
+
+    /// Are the ships still being chosen? The ones in the scene don't count then.
+    pub fn is_picking(&self) -> bool {
+        self.planning.as_ref().is_some_and(Planning::is_picking)
     }
 
     pub fn on_event(&mut self, event: &GameEvent) {
@@ -62,60 +99,42 @@ impl BattleUi {
         &mut self,
         context: &egui::Context,
         level: &mut Level,
+        catalog: &Catalog,
         scene: &mut Scene,
         command: &mut Command,
-    ) -> Change {
+    ) -> Decision {
         if !scene.fleet.has_enemies() {
-            return Change::None;
+            return Decision::None;
+        }
+        // The level may have been edited behind the window.
+        if self.planning.as_ref().is_some_and(|p| !p.is_for(level)) {
+            self.planning = Some(Planning::new(level, catalog, &scene.seabed, None));
         }
         let before = level.clone();
-        self.radar.show(context, level, scene, command);
-        let bottom = status_bar(context, scene);
-        if self.briefing {
-            self.show_briefing(context, level, scene);
+        let planning = self.planning.as_ref().or(self.planned.as_ref());
+        let areas = planning.map_or(&[][..], |planning| &planning.report.areas);
+        if self.planning.is_some() {
+            self.radar.cover(areas, scene, command);
+        }
+        self.radar.show(context, level, scene, command, areas);
+        if let Some(planning) = &mut self.planning {
+            let battle = &scene.battle.scenario.battle;
+            match planning.show(context, battle, catalog, &scene.seabed) {
+                Some(Start::With(level)) => return Decision::Deploy(level),
+                Some(Start::AsPlaced) => {
+                    let planning = self.planning.take();
+                    self.begin(planning, scene);
+                }
+                None => {}
+            }
         } else {
+            let bottom = status_bar(context, scene);
             self.show_requests(context, bottom + 8.0, scene, command);
         }
         if self.show_result(context, scene) {
-            return Change::Opened;
+            return Decision::Again;
         }
-        Change::between(&before, level)
-    }
-
-    fn show_briefing(&mut self, context: &egui::Context, level: &Level, scene: &mut Scene) {
-        egui::Window::new(&level.name)
-            .id(egui::Id::unique("briefing"))
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .default_width(420.0)
-            .resizable(false)
-            .collapsible(false)
-            .show(context, |ui| {
-                let scenario = &scene.battle.scenario;
-                ui.label(&scenario.battle.briefing);
-                ui.add_space(6.0);
-                for (side, title) in [
-                    (Side::Ally, "You win if you"),
-                    (Side::Enemy, "The enemy wins if it can"),
-                ] {
-                    ui.strong(title);
-                    let goals = scenario.battle.goals.iter();
-                    for goal in goals.filter(|goal| goal.side == side) {
-                        ui.label(format!("   {}", goal.goal.describe()));
-                    }
-                }
-                ui.add_space(6.0);
-                ui.weak(
-                    "Click a group to command it. An active radar finds ships up to the \
-                     horizon, but can be heard from much further away. Your ships ask \
-                     before they fire missiles; only CIWS fires by itself.",
-                );
-                ui.add_space(6.0);
-                let start = egui::Button::new(RichText::new("Begin").heading());
-                if ui.add_sized([ui.available_width(), 32.0], start).clicked() {
-                    self.briefing = false;
-                    scene.paused = false;
-                }
-            });
+        Decision::Edited(Change::between(&before, level))
     }
 
     /// Everything that the ships want permission for.
@@ -403,7 +422,7 @@ pub fn draw_marks(
         let corners = [(0.0, -7.0), (7.0, 0.0), (0.0, 7.0), (-7.0, 0.0)];
         let corners = corners.map(|(x, y)| at + egui::vec2(x, y)).to_vec();
         painter.add(egui::Shape::closed_line(corners, Stroke::new(1.5, color)));
-        let mut text = format!("Contact {}", contact.id);
+        let mut text = format!("{} {}", kind(contact), contact.id);
         if let Some(from) = from {
             text += &format!("  {:.0} km", contact.position.distance(from) / 1000.0);
         }
@@ -439,7 +458,20 @@ pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
         Source::Visual => "in sight".into(),
         Source::Radar => "on radar".into(),
     };
-    format!("{}: {way}, {how}", contact.id)
+    let kind = match contact.class {
+        Some(class) => format!("{}, ", class.name(1)),
+        None => String::new(),
+    };
+    format!("{}: {kind}{way}, {how}", contact.id)
+}
+
+/// What to call it in the world.
+fn kind(contact: &Contact) -> &'static str {
+    match contact.class {
+        Some(ShipClass::Supply) => "Supply ship",
+        Some(ShipClass::Warship) => "Warship",
+        None => "Contact",
+    }
 }
 
 fn describe_way(way: Vec2) -> String {

@@ -15,7 +15,7 @@ use winit::{
 };
 
 use crate::assets::Assets;
-use crate::combat_ui::BattleUi;
+use crate::combat_ui::{BattleUi, Decision};
 use crate::command::Command;
 use crate::data::{Catalog, Level, Side};
 use crate::dev_menu::{Change, DevMenu, VISIT_DISTANCE};
@@ -74,7 +74,7 @@ impl State {
         let level = &self.menu.level;
         if change == Change::Live {
             self.scene.environment = Environment::new(level, self.scene.environment.time);
-            let problems = self.scene.apply_groups(level);
+            let problems = self.scene.apply_groups(level, &self.assets.catalog);
             self.menu.set_problems(problems);
             self.window.set_title(&self.menu.level.name);
             return;
@@ -85,7 +85,8 @@ impl State {
         }
         if change == Change::Opened {
             self.command.deselect();
-            self.battle.open(&mut self.scene);
+            self.battle
+                .open(level, &self.assets.catalog, &mut self.scene);
             // Start a battle with a clear view; F1 brings the editor back.
             self.menu.visible = !self.scene.fleet.has_enemies();
             let first = (0..level.groups.len()).find(|&group| {
@@ -148,6 +149,7 @@ impl State {
         self.update(elapsed);
 
         let mut change = Change::None;
+        let mut decision = Decision::None;
         let gui = self.gui.run(&self.window, |context| {
             let result = self.menu.show(
                 context,
@@ -156,23 +158,45 @@ impl State {
                 &mut self.command,
                 self.frame_seconds,
             );
-            let commanded = self.command.show(
+            // Ships that are about to be replaced can't be commanded.
+            let commanded = if self.battle.is_picking() {
+                Change::None
+            } else {
+                self.command.show(
+                    context,
+                    &mut self.menu.level,
+                    &self.assets.catalog,
+                    &mut self.scene,
+                )
+            };
+            let decided = self.battle.show(
                 context,
                 &mut self.menu.level,
                 &self.assets.catalog,
                 &mut self.scene,
-            );
-            let decided = self.battle.show(
-                context,
-                &mut self.menu.level,
-                &mut self.scene,
                 &mut self.command,
             );
             // egui may run this twice; don't lose what happened the first time.
-            change = change.max(result).max(commanded).max(decided);
+            change = change.max(result).max(commanded);
+            match decided {
+                Decision::None => {}
+                Decision::Edited(decided) => change = change.max(decided),
+                other => decision = other,
+            }
         });
-        if change != Change::None {
-            self.rebuild_scene(change);
+        match decision {
+            Decision::Deploy(level) => {
+                let planning = self.battle.take_planning();
+                self.menu.deploy(*level);
+                self.rebuild_scene(Change::Opened);
+                self.battle.begin(planning, &mut self.scene);
+            }
+            Decision::Again => {
+                self.menu.restore();
+                self.rebuild_scene(Change::Opened);
+            }
+            _ if change != Change::None => self.rebuild_scene(change),
+            _ => {}
         }
 
         self.renderer.set_graphics(&self.menu.graphics);

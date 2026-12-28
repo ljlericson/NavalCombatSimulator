@@ -3,6 +3,7 @@
 
 pub mod commander;
 pub mod damage;
+pub mod decoys;
 pub mod fire_control;
 pub mod projectiles;
 pub mod random;
@@ -14,6 +15,7 @@ use glam::Vec3;
 
 use crate::combat::commander::Commander;
 use crate::combat::damage::SINKING_TIME;
+use crate::combat::decoys::Decoys;
 use crate::combat::fire_control::{FireControl, Plan, Purpose};
 use crate::combat::projectiles::{Impact, Projectiles};
 use crate::combat::random::Random;
@@ -34,6 +36,7 @@ pub struct Battle {
     pub pictures: [Picture; 2],
     pub fire: FireControl,
     pub projectiles: Projectiles,
+    pub decoys: Decoys,
     pub effects: Effects,
     pub scenario: Scenario,
     commander: Commander,
@@ -55,6 +58,7 @@ impl Battle {
             pictures: Default::default(),
             fire: FireControl::default(),
             projectiles: Projectiles::default(),
+            decoys: Decoys::default(),
             effects: Effects::default(),
             scenario: Scenario::new(rules, fleet),
             commander: Commander::new(Side::Enemy),
@@ -100,7 +104,15 @@ impl Battle {
             self.until_look += LOOK.max(dt);
             for side in [Side::Ally, Side::Enemy] {
                 let picture = &mut self.pictures[side as usize];
-                let new = picture.update(side, LOOK, fleet, seabed, visibility, &mut self.random);
+                let new = picture.update(
+                    side,
+                    LOOK,
+                    fleet,
+                    seabed,
+                    &self.decoys,
+                    visibility,
+                    &mut self.random,
+                );
                 for id in new {
                     report(side, format!("New contact: {id}"));
                 }
@@ -129,9 +141,26 @@ impl Battle {
             &mut self.random,
         );
 
-        let mut impacts =
-            self.projectiles
-                .update(dt, fleet, seabed, &mut self.effects, &mut self.random);
+        let answers = self.decoys.update(
+            dt,
+            fleet,
+            &self.pictures,
+            &mut self.projectiles,
+            &mut self.effects,
+            &mut self.random,
+        );
+        for (side, text) in answers {
+            report(side, text);
+        }
+
+        let mut impacts = self.projectiles.update(
+            dt,
+            fleet,
+            seabed,
+            &self.decoys,
+            &mut self.effects,
+            &mut self.random,
+        );
         impacts.extend(self.projectiles.close_in_defence(
             dt,
             fleet,
@@ -245,7 +274,7 @@ pub mod tests {
                 let place = Vec2::new(x, i as f32 * 900.0);
                 let index = side * count + i;
                 let mut ship = Ship::new(Hull::new(definition), index, place, 0.0, &CALM);
-                ship.equipment = catalog.arsenal.equip(definition).unwrap();
+                ship.equipment = catalog.arsenal.equip(definition, None).unwrap();
                 ships.push(ship);
             }
         }
@@ -266,14 +295,14 @@ pub mod tests {
         fleet.give(group, text.parse::<Order>().unwrap(), When::Now);
     }
 
-    struct Game {
-        battle: Battle,
-        fleet: Fleet,
-        seabed: Seabed,
+    pub struct Game {
+        pub battle: Battle,
+        pub fleet: Fleet,
+        pub seabed: Seabed,
     }
 
     impl Game {
-        fn new(fleet: Fleet, seed: u32) -> Self {
+        pub fn new(fleet: Fleet, seed: u32) -> Self {
             Self {
                 battle: Battle::new(BattleDef::default(), &fleet, seed),
                 fleet,
@@ -281,14 +310,14 @@ pub mod tests {
             }
         }
 
-        fn step(&mut self) -> Vec<GameEvent> {
+        pub fn step(&mut self) -> Vec<GameEvent> {
             let dt = 1.0 / 30.0;
             self.fleet.update(dt, &mut self.seabed, &CALM);
             self.battle
                 .update(dt, &mut self.fleet, &self.seabed, 20_000.0)
         }
 
-        fn run(&mut self, seconds: f32) {
+        pub fn run(&mut self, seconds: f32) {
             for _ in 0..(seconds * 30.0) as u32 {
                 self.step();
             }
@@ -459,5 +488,70 @@ pub mod tests {
         }
         let losses = [Side::Ally, Side::Enemy].map(|s| game.battle.scenario.losses(s, &game.fleet));
         assert!(winner.is_some(), "no decision, losses {losses:?}");
+    }
+
+    /// A convoy of one supply ship with an escort, and a destroyer of the other
+    /// side. `owner` is the side of the convoy.
+    fn convoy(owner: Side, distance: f32) -> Fleet {
+        let catalog = Catalog::load().0;
+        let places = [
+            ("supply", Vec2::ZERO),
+            ("arleigh_burke", Vec2::new(-3000.0, 1000.0)),
+            ("arleigh_burke", Vec2::new(distance, 0.0)),
+        ];
+        let ships = places.iter().enumerate().map(|(index, (id, place))| {
+            let definition = &catalog.ships[*id];
+            let mut ship = Ship::new(Hull::new(definition), index, *place, 0.0, &CALM);
+            ship.equipment = catalog.arsenal.equip(definition, None).unwrap();
+            ship
+        });
+        let mut groups: Vec<Group> = ["Convoy", "Escort", "Raider"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| Group::new((*name).into(), 15.0, vec![index]))
+            .collect();
+        groups[0].side = owner;
+        groups[1].side = owner;
+        groups[2].side = owner.other();
+        Fleet::new(ships.collect(), groups)
+    }
+
+    #[test]
+    fn escorts_are_asked_to_defend_supply_ships() {
+        let mut game = Game::new(convoy(Side::Ally, 30_000.0), 2);
+        game.fleet.groups[1].radar = crate::orders::RadarMode::Passive;
+        let raider = &game.fleet.ships[2];
+        let munition = Catalog::load().0.arsenal.munition("harpoon");
+        let target = projectiles::Target::Ship {
+            aim: Vec2::ZERO,
+            velocity: Vec2::ZERO,
+            locked: None,
+        };
+        let from = raider.world_position() + Vec3::Y * 10.0;
+        let missiles = &mut game.battle.projectiles;
+        let random = &mut Random::new(1);
+        missiles.launch(Side::Enemy, 2, munition, from, Vec3::Y, target, random);
+        for _ in 0..120 * 30 {
+            game.step();
+            if let Some(request) = game.ask() {
+                assert!(matches!(request.purpose, Purpose::Defence { .. }));
+                assert_eq!(request.group, 1, "the supply ship can't do anything");
+                return;
+            }
+        }
+        panic!("nobody asked");
+    }
+
+    #[test]
+    fn the_enemy_escorts_its_own_convoy() {
+        let mut game = Game::new(convoy(Side::Enemy, 90_000.0), 2);
+        let exit = Vec2::new(0.0, 20_000.0);
+        let mode = scenario::Mode::Escort(scenario::Escort::Raid);
+        game.battle.scenario = Scenario::new(mode.battle(exit), &game.fleet);
+        game.run(1200.0);
+        assert_eq!(game.fleet.groups[1].escorting(), Some(0));
+        let convoy = game.fleet.ships[0].position;
+        assert!(convoy.y > 5000.0, "on its way to the exit: {convoy}");
+        assert!(convoy.distance(game.fleet.ships[1].position) < 3500.0);
     }
 }

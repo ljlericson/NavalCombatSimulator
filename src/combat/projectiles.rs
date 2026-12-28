@@ -5,9 +5,10 @@ use std::rc::Rc;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::combat::damage::Hit;
+use crate::combat::decoys::Decoys;
 use crate::combat::random::Random;
 use crate::combat::sensors;
-use crate::combat::weapons::{MountKind, Munition, Role};
+use crate::combat::weapons::{MountKind, Munition, Role, Seeker};
 use crate::data::Side;
 use crate::effects::Effects;
 use crate::fleet::Fleet;
@@ -18,6 +19,10 @@ use crate::ship::Ship;
 const BOOST: f32 = 1.2;
 /// Metres that a missile keeps above land.
 const TERRAIN_CLEARANCE: f32 = 40.0;
+/// Metres that a missile flies on after it passed a decoy.
+const BEYOND_DECOY: f32 = 1200.0;
+/// Share of its range at which a seeker with an infrared eye sees through chaff.
+const THROUGH_CHAFF: f32 = 0.35;
 /// Metres to search beyond the place where the target should have been.
 const SEARCH: f32 = 9000.0;
 const TORPEDO_DEPTH: f32 = 6.0;
@@ -53,6 +58,8 @@ pub struct Projectile {
     passed: Option<f32>,
     /// Decided at launch, so that nothing depends on the size of time steps.
     will_miss: bool,
+    /// Fooled by a decoy: it flies past that and never looks for ships again.
+    lured: bool,
     /// Seconds since each side noticed it.
     noticed: [f32; 2],
     next_puff: f32,
@@ -96,6 +103,34 @@ impl Projectile {
                 ..
             }
         )
+    }
+
+    /// The ship that a missile has locked on to, as an index into the fleet.
+    pub fn prey(&self) -> Option<usize> {
+        match self.target {
+            Target::Ship { locked, .. } if self.munition.role == Role::AntiShip => locked,
+            _ => None,
+        }
+    }
+
+    /// Follow a decoy instead of the ship.
+    pub fn lure(&mut self, decoy: Vec2) {
+        self.lured = true;
+        self.target = Target::Ship {
+            aim: decoy,
+            velocity: Vec2::ZERO,
+            locked: None,
+        };
+    }
+
+    /// Can its seeker see a ship from here, as far as chaff is concerned?
+    fn sees_through(&self, decoys: &Decoys, from: Vec2, to: Vec2) -> bool {
+        match self.munition.seeker {
+            _ if self.munition.role == Role::Torpedo => true,
+            Seeker::Infrared => true,
+            Seeker::Both if from.distance(to) < self.munition.seeker_range * THROUGH_CHAFF => true,
+            _ => !decoys.blocks(from, to),
+        }
     }
 
     pub fn is_noticed_by(&self, side: Side) -> bool {
@@ -145,6 +180,7 @@ impl Projectiles {
             flown: 0.0,
             passed: None,
             will_miss,
+            lured: false,
             noticed: [f32::MAX; 2],
             next_puff: 0.0,
         });
@@ -200,6 +236,7 @@ impl Projectiles {
         dt: f32,
         fleet: &Fleet,
         seabed: &Seabed,
+        decoys: &Decoys,
         effects: &mut Effects,
         random: &mut Random,
     ) -> Vec<Impact> {
@@ -232,7 +269,7 @@ impl Projectiles {
                     }
                 }
                 Target::Ship { .. } => {
-                    projectile.seek(dt, fleet, seabed, effects, &mut impacts, random)
+                    projectile.seek(dt, fleet, seabed, decoys, effects, &mut impacts, random)
                 }
             };
             keep && projectile.position.is_finite()
@@ -399,11 +436,13 @@ impl Projectile {
     }
 
     /// A missile or torpedo looking for a ship. Returns false when it is gone.
+    #[allow(clippy::too_many_arguments, reason = "all of it is needed")]
     fn seek(
         &mut self,
         dt: f32,
         fleet: &Fleet,
         seabed: &Seabed,
+        decoys: &Decoys,
         effects: &mut Effects,
         impacts: &mut Vec<Impact>,
         random: &mut Random,
@@ -411,19 +450,28 @@ impl Projectile {
         let is_torpedo = self.munition.role == Role::Torpedo;
         let here = self.flat();
         let heading = Vec2::new(self.velocity.x, self.velocity.z).normalize_or_zero();
+        let mut target = self.target.clone();
         let Target::Ship {
             aim,
             velocity,
             locked,
-        } = &mut self.target
+        } = &mut target
         else {
             return false;
         };
         *aim += *velocity * dt;
-        if locked.is_some_and(|ship| fleet.ships[ship].damage.is_lost()) {
-            *locked = None;
+        if let Some(index) = *locked {
+            let ship = &fleet.ships[index];
+            if ship.damage.is_lost() {
+                *locked = None;
+            } else if !self.sees_through(decoys, here, ship.position) {
+                // Flies on to where the ship should be.
+                *aim = ship.position;
+                *velocity = ship.forward() * ship.speed;
+                *locked = None;
+            }
         }
-        let ready = self.age > BOOST * 3.0 || is_torpedo;
+        let ready = !self.lured && (self.age > BOOST * 3.0 || is_torpedo);
         if locked.is_none() && ready && here.distance(*aim) < self.munition.seeker_range {
             let height = self.position.y.max(8.0);
             let found = fleet.ships.iter().enumerate().filter(|(index, ship)| {
@@ -432,6 +480,7 @@ impl Projectile {
                     && !ship.damage.is_lost()
                     && way.length() < self.munition.seeker_range
                     && heading.dot(way.normalize_or_zero()) > 0.6
+                    && self.sees_through(decoys, here, ship.position)
                     && (is_torpedo
                         || sensors::is_clear(
                             seabed,
@@ -462,9 +511,16 @@ impl Projectile {
         } else if self.passed.is_none() && here.distance(*aim) < 400.0 {
             self.passed = Some(self.flown);
         }
+        let locked = *locked;
+        self.target = target;
+        let search = if self.lured {
+            BEYOND_DECOY
+        } else {
+            SEARCH.min(self.munition.range)
+        };
         let spent = self
             .passed
-            .is_some_and(|passed| self.flown - passed > SEARCH.min(self.munition.range));
+            .is_some_and(|passed| self.flown - passed > search);
         if spent || self.flown > self.munition.range {
             effects.splash(self.position.with_y(0.0), 8.0);
             return false;
@@ -516,11 +572,7 @@ impl Projectile {
             effects.splash(self.position.with_y(0.0), 14.0);
             return false;
         }
-        if let Target::Ship {
-            locked: Some(index),
-            ..
-        } = self.target
-        {
+        if let Some(index) = locked {
             let ship = &fleet.ships[index];
             let step = self.velocity * dt;
             // Look at the middle of the step too, or fast missiles skip hulls.

@@ -1,20 +1,165 @@
 {
   "munitions": {
-    "harpoon": { "name": "Harpoon", "role": "anti_ship", "range": 124000, "min_range": 3000, "speed": 280, "altitude": 5, "warhead": 221, "seeker_range": 12000, "hit_chance": 0.85 },
-    "tomahawk": { "name": "Maritime Tomahawk", "role": "anti_ship", "range": 460000, "min_range": 6000, "speed": 245, "altitude": 15, "warhead": 450, "seeker_range": 15000, "hit_chance": 0.85 },
-    "sm2": { "name": "SM-2", "role": "interceptor", "range": 120000, "min_range": 3000, "speed": 1000, "warhead": 62, "hit_chance": 0.45 },
-    "essm": { "name": "ESSM", "role": "interceptor", "range": 50000, "min_range": 1200, "speed": 1100, "warhead": 39, "hit_chance": 0.55, "per_cell": 4 },
-    "mk46": { "name": "Mk 46 torpedo", "role": "torpedo", "range": 11000, "min_range": 500, "speed": 23, "warhead": 44, "seeker_range": 1500, "hit_chance": 0.8 },
-    "5in": { "name": "5-inch shells", "role": "shell", "range": 23000, "speed": 500, "warhead": 3.4, "spread": 0.004 },
-    "25mm": { "name": "25 mm shells", "role": "shell", "range": 2500, "speed": 900, "warhead": 0.03, "spread": 0.004 },
-    "20mm": { "name": "20 mm rounds", "role": "close_in", "range": 1500, "speed": 1100 }
+    "harpoon": {
+      "name": "Harpoon",
+      "role": "anti_ship",
+      "range": 124000,
+      "min_range": 3000,
+      "speed": 280,
+      "altitude": 5,
+      "warhead": 221,
+      "seeker_range": 12000,
+      "hit_chance": 0.85,
+      "seeker": "radar"
+    },
+    "tomahawk": {
+      "name": "Maritime Tomahawk",
+      "role": "anti_ship",
+      "range": 460000,
+      "min_range": 6000,
+      "speed": 245,
+      "altitude": 15,
+      "warhead": 450,
+      "seeker_range": 15000,
+      "hit_chance": 0.85,
+      "seeker": "both"
+    },
+    "sm2": {
+      "name": "SM-2",
+      "role": "interceptor",
+      "range": 120000,
+      "min_range": 3000,
+      "speed": 1000,
+      "warhead": 62,
+      "hit_chance": 0.45
+    },
+    "essm": {
+      "name": "ESSM",
+      "role": "interceptor",
+      "range": 50000,
+      "min_range": 1200,
+      "speed": 1100,
+      "warhead": 39,
+      "hit_chance": 0.55,
+      "per_cell": 4
+    },
+    "mk46": {
+      "name": "Mk 46 torpedo",
+      "role": "torpedo",
+      "range": 11000,
+      "min_range": 500,
+      "speed": 23,
+      "warhead": 44,
+      "seeker_range": 1500,
+      "hit_chance": 0.8
+    },
+    "5in": {
+      "name": "5-inch shells",
+      "role": "shell",
+      "range": 23000,
+      "speed": 500,
+      "warhead": 3.4,
+      "spread": 0.004
+    },
+    "25mm": {
+      "name": "25 mm shells",
+      "role": "shell",
+      "range": 2500,
+      "speed": 900,
+      "warhead": 0.03,
+      "spread": 0.004
+    },
+    "20mm": {
+      "name": "20 mm rounds",
+      "role": "close_in",
+      "range": 1500,
+      "speed": 1100
+    },
+    "chaff": {
+      "name": "Chaff",
+      "role": "decoy",
+      "range": 5000,
+      "speed": 60,
+      "seeker": "radar",
+      "hit_chance": 0.25
+    },
+    "flare": {
+      "name": "Flares",
+      "role": "decoy",
+      "range": 5000,
+      "speed": 60,
+      "seeker": "infrared",
+      "hit_chance": 0.5
+    },
+    "chaff_rocket": {
+      "name": "Chaff rockets",
+      "role": "screen",
+      "range": 1200,
+      "speed": 150,
+      "seeker": "radar"
+    }
   },
   "mounts": {
-    "mk45": { "name": "5-inch Mk 45", "kind": "gun", "rate": 18, "accepts": ["5in"] },
-    "mk38": { "name": "25 mm Mk 38", "kind": "gun", "rate": 170, "accepts": ["25mm"] },
-    "phalanx": { "name": "Phalanx CIWS", "kind": "ciws", "rate": 4500, "stopping_power": 0.13, "accepts": ["20mm"] },
-    "mk41": { "name": "Mk 41 VLS", "kind": "vls", "rate": 60, "accepts": ["sm2", "essm", "tomahawk"] },
-    "mk141": { "name": "Mk 141 Harpoon launcher", "kind": "launcher", "rate": 30, "accepts": ["harpoon"] },
-    "mk32": { "name": "Mk 32 torpedo tubes", "kind": "torpedo_tubes", "rate": 12, "accepts": ["mk46"] }
+    "mk45": {
+      "name": "5-inch Mk 45",
+      "kind": "gun",
+      "rate": 18,
+      "accepts": [
+        "5in"
+      ]
+    },
+    "mk38": {
+      "name": "25 mm Mk 38",
+      "kind": "gun",
+      "rate": 170,
+      "accepts": [
+        "25mm"
+      ]
+    },
+    "phalanx": {
+      "name": "Phalanx CIWS",
+      "kind": "ciws",
+      "rate": 4500,
+      "stopping_power": 0.13,
+      "accepts": [
+        "20mm"
+      ]
+    },
+    "mk41": {
+      "name": "Mk 41 VLS",
+      "kind": "vls",
+      "rate": 60,
+      "accepts": [
+        "sm2",
+        "essm",
+        "tomahawk"
+      ]
+    },
+    "mk141": {
+      "name": "Mk 141 Harpoon launcher",
+      "kind": "launcher",
+      "rate": 30,
+      "accepts": [
+        "harpoon"
+      ]
+    },
+    "mk32": {
+      "name": "Mk 32 torpedo tubes",
+      "kind": "torpedo_tubes",
+      "rate": 12,
+      "accepts": [
+        "mk46"
+      ]
+    },
+    "mk36": {
+      "name": "Mk 36 decoy launchers",
+      "kind": "decoys",
+      "rate": 120,
+      "accepts": [
+        "chaff",
+        "flare",
+        "chaff_rocket"
+      ]
+    }
   }
 }

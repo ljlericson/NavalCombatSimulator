@@ -8,12 +8,13 @@ use glam::{Vec2, Vec3};
 
 use crate::combat::projectiles::{Projectiles, Target, on_ship};
 use crate::combat::random::Random;
-use crate::combat::sensors::{Contact, Picture, Source};
+use crate::combat::sensors::{self, Contact, Picture, Source};
 use crate::combat::weapons::{MountKind, Munition, Role};
 use crate::data::Side;
 use crate::effects::Effects;
 use crate::fleet::Fleet;
 use crate::orders::RadarMode;
+use crate::ship::Ship;
 
 /// Missiles that will pass further away than this are not a threat.
 const MISS_DISTANCE: f32 = 8000.0;
@@ -303,6 +304,12 @@ impl FireControl {
     fn plan_defence(&mut self, fleet: &Fleet, projectiles: &Projectiles) {
         // The threats that each group should deal with, with seconds to impact.
         let mut threats: Vec<Vec<(u32, f32)>> = vec![Vec::new(); fleet.groups.len()];
+        // The range of each ship's interceptors, and the height of its radar.
+        let reach: Vec<Option<(f32, f32)>> = if projectiles.flying.is_empty() {
+            Vec::new()
+        } else {
+            fleet.ships.iter().map(interceptor_reach).collect()
+        };
         for missile in &projectiles.flying {
             let side = missile.side.other();
             if missile.munition.role != Role::AntiShip
@@ -314,22 +321,42 @@ impl FireControl {
             }
             let from = missile.flat();
             let course = Vec2::new(missile.velocity.x, missile.velocity.z);
-            let nearest = fleet
+            let ships = fleet
                 .groups
                 .iter()
                 .enumerate()
                 .filter(|(_, group)| group.side == side)
                 .flat_map(|(index, group)| group.members.iter().map(move |ship| (index, *ship)))
-                .filter(|(_, ship)| {
+                .map(|(group, ship)| {
                     // How close will it come if it flies on like this?
-                    let way = fleet.ships[*ship].position - from;
+                    let way = fleet.ships[ship].position - from;
                     let ahead = way.dot(course) / course.length_squared().max(1.0);
-                    ahead > 0.0 && (way - course * ahead).length() < MISS_DISTANCE
+                    let miss = (way - course * ahead).length();
+                    let in_danger = ahead > 0.0 && miss < MISS_DISTANCE;
+                    (group, ship, way.length(), in_danger)
+                });
+            let closest = ships
+                .clone()
+                .filter(|(.., in_danger)| *in_danger)
+                .map(|(_, _, distance, _)| distance)
+                .reduce(f32::min);
+            let Some(closest) = closest else {
+                continue; // it will hit nobody
+            };
+            // The closest group that can do something about it. Groups that
+            // aren't in danger themselves help if they see the missile.
+            let height = missile.position.y;
+            let defender = ships
+                .filter(|(_, ship, distance, in_danger)| {
+                    let reach = reach[*ship];
+                    reach.is_some_and(|(range, antenna)| {
+                        let sight = sensors::horizon(antenna, height.max(1.0));
+                        *distance < range && (*in_danger || *distance < sight)
+                    })
                 })
-                .map(|(index, ship)| (index, fleet.ships[ship].position.distance(from)))
-                .min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((group, distance)) = nearest {
-                threats[group].push((missile.id, distance / missile.munition.speed));
+                .min_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some((group, ..)) = defender {
+                threats[group].push((missile.id, closest / missile.munition.speed));
             }
         }
         for (group, threats) in threats.into_iter().enumerate() {
@@ -516,6 +543,22 @@ impl FireControl {
         self.guns
             .retain(|order| order.rounds > 0 && order.waited < GUNS_WAIT);
     }
+}
+
+/// How far a ship can fire interceptors, and the height of the radar that
+/// guides them. `None` if it can't.
+fn interceptor_reach(ship: &Ship) -> Option<(f32, f32)> {
+    let radar = ship.equipment.radar.as_ref()?;
+    if !ship.damage.radar_works || ship.damage.is_lost() {
+        return None;
+    }
+    let mounts = ship.equipment.mounts.iter().filter(|mount| mount.working);
+    let range = mounts
+        .flat_map(|mount| &mount.load)
+        .filter(|(munition, count)| munition.role == Role::Interceptor && *count > 0)
+        .map(|(munition, _)| munition.range)
+        .reduce(f32::max)?;
+    Some((range, radar.height))
 }
 
 /// Is this ship able to use the munition against something at this place?

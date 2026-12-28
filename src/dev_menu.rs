@@ -5,14 +5,16 @@
 use egui::{Color32, ComboBox, DragValue, Slider, Ui};
 use glam::Vec2;
 
-use crate::combat::scenario::{Goal, GoalDef, Mode, Zone};
+use crate::combat::scenario::{BattleDef, Escort, Goal, GoalDef, Intel, Mode, TaskForceDef, Zone};
 use crate::command::Command;
 use crate::data::{
-    self, Catalog, LandPlacement, Level, ShipPlacement, Side, level_names, level_path, limits, slug,
+    self, Catalog, LandPlacement, Level, ShipClass, ShipPlacement, Side, level_names, level_path,
+    limits, slug,
 };
 use crate::orders::RadarMode;
 use crate::scene::Scene;
 use crate::settings::Graphics;
+use crate::taskforce;
 
 /// Distance from which "Go to" looks at a ship.
 pub const VISIT_DISTANCE: f32 = 320.0;
@@ -20,6 +22,8 @@ pub const VISIT_DISTANCE: f32 = 320.0;
 pub struct DevMenu {
     pub visible: bool,
     pub level: Level,
+    /// The level as it was made, while one with picked ships is being played.
+    designed: Option<Level>,
     pub graphics: Graphics,
     /// The file being edited, without folder and extension.
     file: Option<String>,
@@ -52,7 +56,10 @@ impl Change {
     pub fn between(before: &Level, after: &Level) -> Self {
         let same_ships = before.ships.len() == after.ships.len()
             && before.ships.iter().zip(&after.ships).all(|(a, b)| {
-                a.ship == b.ship && a.position == b.position && a.heading == b.heading
+                a.ship == b.ship
+                    && a.position == b.position
+                    && a.heading == b.heading
+                    && a.loadout == b.loadout
             });
         if !same_ships || before.land != after.land {
             Self::Edited
@@ -69,6 +76,7 @@ impl DevMenu {
         Self {
             visible: true,
             level,
+            designed: None,
             graphics: Graphics::load(),
             file,
             files: level_names(),
@@ -77,6 +85,22 @@ impl DevMenu {
             problems: Vec::new(),
             data_problems,
         }
+    }
+
+    /// Play a level that was made from the current one, which is kept.
+    pub fn deploy(&mut self, level: Level) {
+        let designed = std::mem::replace(&mut self.level, level);
+        self.designed.get_or_insert(designed);
+    }
+
+    /// Go back to the level as it was made. Returns false if it still is.
+    pub fn restore(&mut self) -> bool {
+        let designed = self.designed.take();
+        let was_replaced = designed.is_some();
+        if let Some(designed) = designed {
+            self.level = designed;
+        }
+        was_replaced
     }
 
     pub fn set_problems(&mut self, problems: Vec<String>) {
@@ -120,7 +144,7 @@ impl DevMenu {
                     .show(ui, |ui| self.group_section(ui, command));
                 egui::CollapsingHeader::new("Battle")
                     .default_open(true)
-                    .show(ui, |ui| self.battle_section(ui, scene));
+                    .show(ui, |ui| self.battle_section(ui, scene, catalog));
                 egui::CollapsingHeader::new(format!("Land ({})", self.level.land.len()))
                     .id_salt("land")
                     .default_open(true)
@@ -152,6 +176,7 @@ impl DevMenu {
         ui.horizontal(|ui| {
             if ui.button("New").clicked() {
                 self.level = Level::default();
+                self.designed = None;
                 self.file = None;
                 self.status = None;
                 opened = true;
@@ -170,6 +195,15 @@ impl DevMenu {
             if let Some(name) = choice {
                 opened = self.open(&name);
             }
+            // The picked ships must not end up in the level's file.
+            if self.designed.is_some() {
+                let back = ui.button("Back to the original");
+                let hint = "You are playing with a task force of your own. Go back to edit or save the level.";
+                if back.on_hover_text(hint).clicked() {
+                    opened = self.restore();
+                }
+                return;
+            }
             let replacing = self.confirm_replace == Some(slug(&self.level.name));
             let label = if replacing { "Replace it" } else { "Save" };
             if ui.button(label).clicked() {
@@ -183,6 +217,7 @@ impl DevMenu {
         match Level::load(&level_path(name)) {
             Ok(level) => {
                 self.level = level;
+                self.designed = None;
                 self.file = Some(name.to_string());
                 self.status = None;
                 true
@@ -284,6 +319,10 @@ impl DevMenu {
                         &mut placement.ship,
                         catalog.ships.iter().map(|(id, s)| (id, s.name.as_str())),
                     );
+                    if let Some(ship) = ship {
+                        let names = ship.loadouts.iter().map(|l| &l.name);
+                        choose_loadout(ui, &mut placement.loadout, names);
+                    }
                     position(ui, &mut placement.position, 1.0);
                     ui.add(
                         Slider::new(&mut placement.heading, 0.0..=360.0)
@@ -296,7 +335,7 @@ impl DevMenu {
                         ui.colored_label(WARNING, "Aground: the water is too shallow here");
                     }
                     if let Some(ship) = ship {
-                        ui.weak(format!("{} weapons", ship.weapons.len()))
+                        ui.weak(format!("Weapons: {}", ship.weapons.len()))
                             .on_hover_ui(|ui| {
                                 for gun in &ship.weapons {
                                     let name = gun.name.as_ref().unwrap_or(&gun.mount);
@@ -334,6 +373,7 @@ impl DevMenu {
                 ship: id.clone(),
                 position: rounded(scene.camera.sea_in_view()),
                 heading: 0.0,
+                loadout: None,
                 group: None,
             });
         }
@@ -376,17 +416,35 @@ impl DevMenu {
     }
 
     /// The rules: who has to do what, and where.
-    fn battle_section(&mut self, ui: &mut Ui, scene: &mut Scene) {
+    fn battle_section(&mut self, ui: &mut Ui, scene: &mut Scene, catalog: &Catalog) {
         let here = scene.camera.sea_in_view();
         ui.checkbox(&mut scene.reveal, "Reveal everything")
             .on_hover_text("Command both sides, see everything and fly anywhere");
         ui.menu_button("Set up a game mode...", |ui| {
-            for mode in Mode::ALL {
+            let mut offer = |ui: &mut Ui, mode: Mode| {
                 let button = ui.button(mode.name()).on_hover_text(mode.describe());
                 if button.clicked() {
-                    self.level.battle = Some(mode.battle(here));
+                    // How the forces are chosen doesn't depend on the goals.
+                    let old = self.level.battle.take().unwrap_or_default();
+                    self.level.battle = Some(BattleDef {
+                        taskforce: old.taskforce,
+                        intel: old.intel,
+                        ..mode.battle(here)
+                    });
+                }
+            };
+            for mode in Mode::ALL {
+                if !matches!(mode, Mode::Escort(_)) {
+                    offer(ui, mode);
                 }
             }
+            ui.menu_button("Escort", |ui| {
+                for kind in Escort::ALL {
+                    offer(ui, Mode::Escort(kind));
+                }
+            })
+            .response
+            .on_hover_text("Supply ships and those who protect them");
             if ui.button("No goals").clicked() {
                 self.level.battle = None;
             }
@@ -394,6 +452,8 @@ impl DevMenu {
         .response
         .on_hover_text("Its zone goes where you are looking");
         let groups: Vec<String> = self.level.groups.iter().map(|g| g.name.clone()).collect();
+        let worth = |side| taskforce::worth(&self.level, catalog, side);
+        let (own_worth, enemy_worth) = (worth(Side::Ally), worth(Side::Enemy));
         let Some(battle) = &mut self.level.battle else {
             ui.weak("Needs groups on both sides");
             return;
@@ -404,6 +464,8 @@ impl DevMenu {
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );
+
+        forces(ui, battle, own_worth, enemy_worth);
 
         ui.strong("Zones");
         let mut remove = None;
@@ -458,7 +520,7 @@ impl DevMenu {
                         remove = Some(index);
                     }
                 });
-                ui.horizontal(|ui| edit_goal(ui, &mut goal.goal, &zones, &groups));
+                ui.horizontal_wrapped(|ui| edit_goal(ui, &mut goal.goal, &zones, &groups));
             });
         }
         if let Some(index) = remove {
@@ -472,6 +534,7 @@ impl DevMenu {
                     Goal::Destroy {
                         share: 0.6,
                         group: None,
+                        only: None,
                     },
                 ),
                 (
@@ -479,6 +542,7 @@ impl DevMenu {
                     Goal::Hold {
                         zone: zone.clone(),
                         minutes: 20.0,
+                        only: None,
                     },
                 ),
                 (
@@ -487,6 +551,7 @@ impl DevMenu {
                         zone,
                         share: 0.5,
                         group: None,
+                        only: None,
                     },
                 ),
                 ("Hold out", Goal::Survive { minutes: 120.0 }),
@@ -633,6 +698,28 @@ fn choose<'a>(
     });
 }
 
+fn choose_loadout<'a>(
+    ui: &mut Ui,
+    current: &mut Option<String>,
+    names: impl ExactSizeIterator<Item = &'a String>,
+) {
+    if names.len() == 0 {
+        *current = None; // another type of ship had it
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Loadout");
+        ComboBox::from_id_salt("loadout")
+            .selected_text(current.as_deref().unwrap_or("Standard"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(current, None, "Standard");
+                for name in names {
+                    ui.selectable_value(current, Some(name.clone()), name);
+                }
+            });
+    });
+}
+
 fn side(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, side: &mut Side) {
     let name = |side| match side {
         Side::Ally => "Ally",
@@ -646,6 +733,46 @@ fn side(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, side: &mut Side
                 ui.selectable_value(side, option, name(option));
             }
         });
+}
+
+/// What the player may choose and know before the battle.
+fn forces(ui: &mut Ui, battle: &mut BattleDef, own_worth: u32, enemy_worth: u32) {
+    let mut picking = battle.taskforce.is_some();
+    ui.checkbox(&mut picking, "Player picks the task force")
+        .on_hover_text("Otherwise it is up to the player to ask for it");
+    if picking != battle.taskforce.is_some() {
+        battle.taskforce = picking.then_some(TaskForceDef {
+            points: own_worth.max(10),
+            enemy_points: 0,
+        });
+    }
+    if let Some(rules) = &mut battle.taskforce {
+        ui.horizontal(|ui| {
+            ui.label("Points");
+            ui.add(DragValue::new(&mut rules.points).range(5..=300));
+            let mut random = rules.enemy_points > 0;
+            ui.checkbox(&mut random, "Random enemy");
+            match (random, rules.enemy_points) {
+                (false, _) => rules.enemy_points = 0,
+                (true, 0) => rules.enemy_points = enemy_worth.max(10),
+                _ => {}
+            }
+            if random {
+                ui.add(DragValue::new(&mut rules.enemy_points).range(10..=240));
+            }
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.label("Intelligence");
+        ComboBox::from_id_salt("intel")
+            .selected_text(battle.intel.name())
+            .show_ui(ui, |ui| {
+                for intel in Intel::ALL {
+                    ui.selectable_value(&mut battle.intel, intel, intel.name())
+                        .on_hover_text(intel.describe());
+                }
+            });
+    });
 }
 
 /// The numbers and names in a goal.
@@ -679,18 +806,40 @@ fn edit_goal(ui: &mut Ui, goal: &mut Goal, zones: &[String], groups: &[String]) 
                 }
             });
     };
+    let pick_class = |ui: &mut Ui, only: &mut Option<ShipClass>| {
+        let name = |only: Option<ShipClass>| only.map_or("Any type", |class| class.name(2));
+        ComboBox::from_id_salt("class")
+            .selected_text(name(*only))
+            .show_ui(ui, |ui| {
+                for option in [None, Some(ShipClass::Warship), Some(ShipClass::Supply)] {
+                    ui.selectable_value(only, option, name(option));
+                }
+            });
+    };
     match goal {
-        Goal::Destroy { share, group } => {
+        Goal::Destroy { share, group, only } => {
             percent(ui, share);
             pick_group(ui, group);
+            pick_class(ui, only);
         }
-        Goal::Hold { zone, minutes } => {
+        Goal::Hold {
+            zone,
+            minutes,
+            only,
+        } => {
             pick_zone(ui, zone);
             time(ui, minutes);
+            pick_class(ui, only);
         }
-        Goal::Reach { zone, share, group } => {
+        Goal::Reach {
+            zone,
+            share,
+            group,
+            only,
+        } => {
             percent(ui, share);
             pick_group(ui, group);
+            pick_class(ui, only);
             pick_zone(ui, zone);
         }
         Goal::Survive { minutes } => time(ui, minutes),

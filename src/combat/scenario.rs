@@ -4,7 +4,7 @@
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
-use crate::data::{Level, Side};
+use crate::data::{Catalog, Level, ShipClass, Side};
 use crate::fleet::Fleet;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -17,6 +17,64 @@ pub struct BattleDef {
     pub zones: Vec<Zone>,
     /// The side that first reaches one of its goals wins.
     pub goals: Vec<GoalDef>,
+    /// Lets the player choose the warships before the battle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taskforce: Option<TaskForceDef>,
+    /// What the player is told about the enemy before the battle.
+    #[serde(default, skip_serializing_if = "Intel::is_none")]
+    pub intel: Intel,
+}
+
+/// How large the forces are when the player chooses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskForceDef {
+    /// For the player's warships. What each of them costs is in its file.
+    pub points: u32,
+    /// The enemy gets warships for this many. With 0, it has those that were
+    /// placed in the level.
+    #[serde(default)]
+    pub enemy_points: u32,
+}
+
+/// How good the reports about the enemy are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Intel {
+    #[default]
+    None,
+    /// About how many, and roughly from where.
+    Rough,
+    /// How many of which type, and the area they are in.
+    Good,
+    /// Each group, with the weapons it carries and a smaller area.
+    Exact,
+}
+
+impl Intel {
+    pub const ALL: [Self; 4] = [Self::None, Self::Rough, Self::Good, Self::Exact];
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Rough => "Rough",
+            Self::Good => "Good",
+            Self::Exact => "Exact",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::None => "Nothing is known",
+            Self::Rough => "About how many warships, and from which direction",
+            Self::Good => "How many of each type, and the area they start in",
+            Self::Exact => "Each group with its weapons, and where it starts",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,20 +96,29 @@ pub struct GoalDef {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Goal {
     /// Put this share of the opponent's ships out of action, by weight. With a
-    /// group, only its ships count.
+    /// group or kind of ship, only those count. The same goes for the others.
     Destroy {
         share: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<ShipClass>,
     },
     /// Be the only side in a zone for this long in total.
-    Hold { zone: String, minutes: f32 },
+    Hold {
+        zone: String,
+        minutes: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<ShipClass>,
+    },
     /// Bring this share of the ships into a zone.
     Reach {
         zone: String,
         share: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        only: Option<ShipClass>,
     },
     /// Not have lost after this long.
     Survive { minutes: f32 },
@@ -64,17 +131,34 @@ pub enum Mode {
     Assault,
     Defence,
     Breakout,
-    Convoy,
+    Escort(Escort),
     StraitControl,
 }
 
+/// What supply ships have to do while others protect them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escort {
+    /// Get to the exit.
+    Convoy,
+    /// Stay in one place for a while, to supply those on land or at sea.
+    Replenishment,
+    /// As a convoy, but it is the enemy's.
+    Raid,
+}
+
+impl Escort {
+    pub const ALL: [Self; 3] = [Self::Convoy, Self::Replenishment, Self::Raid];
+}
+
 impl Mode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::FleetAction,
         Self::Assault,
         Self::Defence,
         Self::Breakout,
-        Self::Convoy,
+        Self::Escort(Escort::Convoy),
+        Self::Escort(Escort::Replenishment),
+        Self::Escort(Escort::Raid),
         Self::StraitControl,
     ];
 
@@ -84,7 +168,9 @@ impl Mode {
             Self::Assault => "Assault",
             Self::Defence => "Defence",
             Self::Breakout => "Breakout",
-            Self::Convoy => "Convoy",
+            Self::Escort(Escort::Convoy) => "Convoy",
+            Self::Escort(Escort::Replenishment) => "Replenishment",
+            Self::Escort(Escort::Raid) => "Convoy raid",
             Self::StraitControl => "Strait control",
         }
     }
@@ -95,7 +181,13 @@ impl Mode {
             Self::Assault => "Secure the landing zone against its defenders.",
             Self::Defence => "Keep the enemy from securing the landing zone.",
             Self::Breakout => "Get your ships past the blockade to the exit.",
-            Self::Convoy => "Bring the ships of the group 'Convoy' to the exit.",
+            Self::Escort(Escort::Convoy) => "Bring your supply ships safely to the exit.",
+            Self::Escort(Escort::Replenishment) => {
+                "Protect your supply ships while they unload in the zone."
+            }
+            Self::Escort(Escort::Raid) => {
+                "Get past the escorts and stop the enemy's supply ships from reaching the exit."
+            }
             Self::StraitControl => "Hold the strait for longer than the enemy.",
         }
     }
@@ -109,18 +201,35 @@ impl Mode {
             radius,
         };
         let goal = |side, goal| GoalDef { side, goal };
-        let destroy = |side, share| goal(side, Goal::Destroy { share, group: None });
-        let hold = |side, zone: &str, minutes| {
-            let zone = zone.into();
-            goal(side, Goal::Hold { zone, minutes })
+        let destroy_only = |side, share, only| {
+            let group = None;
+            goal(side, Goal::Destroy { share, group, only })
         };
-        let reach = |share, group: Option<&str>| {
-            let goal = Goal::Reach {
-                zone: "Exit".into(),
-                share,
-                group: group.map(Into::into),
-            };
-            GoalDef { side: Ally, goal }
+        let destroy = |side, share| destroy_only(side, share, None);
+        let supply = Some(ShipClass::Supply);
+        let hold_only = |side, zone: &str, minutes, only| {
+            let zone = zone.into();
+            goal(
+                side,
+                Goal::Hold {
+                    zone,
+                    minutes,
+                    only,
+                },
+            )
+        };
+        let hold = |side, zone: &str, minutes| hold_only(side, zone, minutes, None);
+        let reach = |side, share, only| {
+            let (zone, group) = ("Exit".into(), None);
+            goal(
+                side,
+                Goal::Reach {
+                    zone,
+                    share,
+                    group,
+                    only,
+                },
+            )
         };
         let survive = |side, minutes| goal(side, Goal::Survive { minutes });
         let (zones, goals) = match self {
@@ -139,18 +248,34 @@ impl Mode {
                 (vec![zone("Landing zone", 2500.0)], goals)
             }
             Self::Breakout => {
-                let goals = vec![reach(0.5, None), destroy(Enemy, 0.6), survive(Enemy, 240.0)];
+                let goals = vec![
+                    reach(Ally, 0.5, None),
+                    destroy(Enemy, 0.6),
+                    survive(Enemy, 240.0),
+                ];
                 (vec![zone("Exit", 3000.0)], goals)
             }
-            Self::Convoy => {
-                let goal = Goal::Destroy {
-                    share: 0.5,
-                    group: Some("Convoy".into()),
-                };
+            Self::Escort(Escort::Convoy) => {
                 let goals = vec![
-                    reach(0.5, Some("Convoy")),
-                    GoalDef { side: Enemy, goal },
+                    reach(Ally, 0.5, supply),
+                    destroy_only(Enemy, 0.6, supply),
                     survive(Enemy, 240.0),
+                ];
+                (vec![zone("Exit", 3000.0)], goals)
+            }
+            Self::Escort(Escort::Replenishment) => {
+                let goals = vec![
+                    hold_only(Ally, "Anchorage", 60.0, supply),
+                    destroy_only(Enemy, 0.6, supply),
+                    survive(Enemy, 240.0),
+                ];
+                (vec![zone("Anchorage", 3000.0)], goals)
+            }
+            Self::Escort(Escort::Raid) => {
+                let goals = vec![
+                    destroy_only(Ally, 0.6, supply),
+                    reach(Enemy, 0.5, supply),
+                    destroy(Enemy, 0.6),
                 ];
                 (vec![zone("Exit", 3000.0)], goals)
             }
@@ -163,6 +288,7 @@ impl Mode {
             briefing: self.describe().into(),
             zones,
             goals,
+            ..BattleDef::default()
         }
     }
 }
@@ -173,15 +299,35 @@ impl BattleDef {
     }
 
     /// What is wrong with it, for the menu.
-    pub fn problems(&self, level: &Level) -> Vec<String> {
+    pub fn problems(&self, level: &Level, catalog: &Catalog) -> Vec<String> {
         let mut problems = Vec::new();
         for goal in &self.goals {
-            let (zone, group) = match &goal.goal {
-                Goal::Destroy { group, .. } => (None, group.as_ref()),
-                Goal::Hold { zone, .. } => (Some(zone), None),
-                Goal::Reach { zone, group, .. } => (Some(zone), group.as_ref()),
-                Goal::Survive { .. } => (None, None),
+            let (zone, group, only) = match &goal.goal {
+                Goal::Destroy { group, only, .. } => (None, group.as_ref(), *only),
+                Goal::Hold { zone, only, .. } => (Some(zone), None, *only),
+                Goal::Reach {
+                    zone, group, only, ..
+                } => (Some(zone), group.as_ref(), *only),
+                Goal::Survive { .. } => (None, None, None),
             };
+            let whose = match &goal.goal {
+                Goal::Destroy { .. } => goal.side.other(),
+                _ => goal.side,
+            };
+            let has = |class: ShipClass| {
+                (0..level.ships.len()).any(|ship| {
+                    let kind = catalog.ships.get(&level.ships[ship].ship);
+                    level.side_of(ship) == Some(whose)
+                        && kind.is_some_and(|kind| kind.class == class)
+                })
+            };
+            if let Some(class) = only.filter(|class| !has(*class)) {
+                let who = match whose {
+                    Side::Ally => "allies",
+                    Side::Enemy => "enemies",
+                };
+                problems.push(format!("a goal needs {} for the {who}", class.name(2)));
+            }
             if let Some(zone) = zone.filter(|zone| self.zone(zone).is_none()) {
                 problems.push(format!("a goal needs a zone called '{zone}'"));
             }
@@ -197,18 +343,47 @@ impl BattleDef {
 impl Goal {
     pub fn describe(&self) -> String {
         match self {
-            Goal::Destroy { share, group } => {
-                let whom = group.as_deref().unwrap_or("the opponent");
+            Goal::Destroy { share, group, only } => {
+                let whom = whom(group, *only, "the opponent");
                 format!("Put {:.0}% of {whom} out of action", share * 100.0)
             }
-            Goal::Hold { zone, minutes } => format!("Hold {zone} for {minutes:.0} minutes"),
-            Goal::Reach { zone, share, group } => {
-                let whom = group.as_deref().unwrap_or("the fleet");
+            Goal::Hold {
+                zone,
+                minutes,
+                only: Some(class),
+            } => format!("Keep {} in {zone} for {minutes:.0} minutes", class.name(2)),
+            Goal::Hold { zone, minutes, .. } => format!("Hold {zone} for {minutes:.0} minutes"),
+            Goal::Reach {
+                zone,
+                share,
+                group,
+                only,
+            } => {
+                let whom = whom(group, *only, "the fleet");
                 format!("Bring {:.0}% of {whom} to {zone}", share * 100.0)
             }
             Goal::Survive { minutes } => format!("Hold out for {minutes:.0} minutes"),
         }
     }
+}
+
+/// Whose ships a goal is about.
+fn whom(group: &Option<String>, only: Option<ShipClass>, all: &str) -> String {
+    match (group, only) {
+        (Some(group), Some(class)) => format!("the {} of {group}", class.name(2)),
+        (Some(group), None) => group.clone(),
+        (None, Some(class)) => format!("the {}", class.name(2)),
+        (None, None) => all.into(),
+    }
+}
+
+/// What the scenario remembers about each ship from the start. Lost ships leave
+/// their group, but still have to be counted.
+struct Entry {
+    side: Side,
+    group: String,
+    class: ShipClass,
+    weight: f32,
 }
 
 /// A battle under way.
@@ -220,17 +395,20 @@ pub struct Scenario {
     /// Seconds.
     pub time: f32,
     pub winner: Option<Side>,
-    /// Which ships belonged to a side and group at the start, and what they
-    /// weigh. Lost ships leave their group, but still have to be counted.
-    roster: Vec<Option<(Side, String, f32)>>,
+    roster: Vec<Option<Entry>>,
 }
 
 impl Scenario {
     pub fn new(battle: BattleDef, fleet: &Fleet) -> Self {
         let roster = (0..fleet.ships.len()).map(|ship| {
             let group = &fleet.groups[fleet.group_of(ship)?];
-            let weight = fleet.ships[ship].hull.displacement;
-            Some((group.side, group.name.clone(), weight))
+            let hull = &fleet.ships[ship].hull;
+            Some(Entry {
+                side: group.side,
+                group: group.name.clone(),
+                class: hull.class,
+                weight: hull.displacement,
+            })
         });
         Self {
             progress: vec![0.0; battle.goals.len()],
@@ -262,16 +440,20 @@ impl Scenario {
         &self,
         side: Side,
         group: Option<&str>,
+        only: Option<ShipClass>,
         applies: impl Fn(usize) -> bool,
     ) -> Option<f32> {
         let (mut total, mut part) = (0.0, 0.0);
         for (ship, entry) in self.roster.iter().enumerate() {
-            let Some((of_side, of_group, weight)) = entry else {
+            let Some(entry) = entry else {
                 continue;
             };
-            if *of_side == side && group.is_none_or(|group| group == of_group) {
-                total += weight;
-                part += if applies(ship) { *weight } else { 0.0 };
+            if entry.side == side
+                && group.is_none_or(|group| group == entry.group)
+                && only.is_none_or(|class| class == entry.class)
+            {
+                total += entry.weight;
+                part += if applies(ship) { entry.weight } else { 0.0 };
             }
         }
         (total > 0.0).then(|| part / total)
@@ -279,7 +461,7 @@ impl Scenario {
 
     pub fn losses(&self, side: Side, fleet: &Fleet) -> f32 {
         let lost = |ship: usize| fleet.ships[ship].damage.is_out_of_action();
-        self.share(side, None, lost).unwrap_or(0.0)
+        self.share(side, None, None, lost).unwrap_or(0.0)
     }
 
     /// Returns the winner in the moment of victory.
@@ -296,25 +478,34 @@ impl Scenario {
         for index in 0..self.battle.goals.len() {
             let GoalDef { side, goal } = &self.battle.goals[index];
             let progress = match goal {
-                Goal::Destroy { share, group } => {
+                Goal::Destroy { share, group, only } => {
                     let lost = |ship: usize| fleet.ships[ship].damage.is_out_of_action();
-                    let lost = self.share(side.other(), group.as_deref(), lost);
+                    let lost = self.share(side.other(), group.as_deref(), *only, lost);
                     lost.unwrap_or(0.0) / share.max(0.01)
                 }
-                Goal::Reach { zone, share, group } => {
+                Goal::Reach {
+                    zone,
+                    share,
+                    group,
+                    only,
+                } => {
                     let arrived = self.battle.zone(zone).and_then(|zone| {
-                        self.share(*side, group.as_deref(), |ship| inside(zone, ship))
+                        self.share(*side, group.as_deref(), *only, |ship| inside(zone, ship))
                     });
                     arrived.unwrap_or(0.0) / share.max(0.01)
                 }
-                Goal::Hold { zone, minutes } => {
-                    let present = |side| {
+                Goal::Hold {
+                    zone,
+                    minutes,
+                    only,
+                } => {
+                    let present = |side, only| {
                         self.battle.zone(zone).is_some_and(|zone| {
-                            let in_zone = self.share(side, None, |ship| inside(zone, ship));
+                            let in_zone = self.share(side, None, only, |ship| inside(zone, ship));
                             in_zone.is_some_and(|share| share > 0.0)
                         })
                     };
-                    let held = present(*side) && !present(side.other());
+                    let held = present(*side, *only) && !present(side.other(), None);
                     let step = if held {
                         dt / (minutes * 60.0).max(1.0)
                     } else {

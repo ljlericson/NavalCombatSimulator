@@ -3,8 +3,10 @@
 use std::{collections::HashMap, rc::Rc};
 
 use anyhow::Context;
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 
+use crate::combat::projectiles::on_ship;
+use crate::combat::weapons::Equipment;
 use crate::data::{Catalog, Level};
 use crate::environment::Environment;
 use crate::fleet::When;
@@ -67,11 +69,15 @@ impl Assets {
                 let position = Vec2::from(placement.position);
                 let heading = placement.heading.to_radians();
                 let mut ship_state = Ship::new(Hull::new(ship), index, position, heading, &sea);
-                // Problems with it have been reported when the files were read.
-                ship_state.equipment = self.catalog.arsenal.equip(ship).unwrap_or_default();
+                let loadout = placement.loadout.as_deref();
+                let equipment = self.catalog.arsenal.equip(ship, loadout);
+                ship_state.equipment = equipment.unwrap_or_else(|e| {
+                    problems.push(format!("{e:#}"));
+                    Equipment::default()
+                });
                 let object = Object {
                     model: model.clone(),
-                    position: Vec3::ZERO, // the scene moves it with the ship
+                    position: on_ship(ship.model_offset.into()),
                     rotation: heading_rotation(-ship.model_heading),
                     scale: ship.scale,
                 };
@@ -97,7 +103,7 @@ impl Assets {
         scene.load(environment, contents);
         problems.extend(scene.fleet.set_groups(level));
         if let Some(battle) = &level.battle {
-            problems.extend(battle.problems(level));
+            problems.extend(battle.problems(level, &self.catalog));
         }
         for (index, group) in level.groups.iter().enumerate() {
             for order in &group.orders {

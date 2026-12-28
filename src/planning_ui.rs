@@ -1,0 +1,362 @@
+//! The window before a battle: what it is about, what is known about the enemy,
+//! and which ships the player takes along. The rules are in `taskforce.rs`.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use egui::{Align2, ComboBox, DragValue, RichText, Ui};
+
+use crate::combat::scenario::{BattleDef, Intel, TaskForceDef};
+use crate::data::{Catalog, Level, ShipClass, ShipDef, ShipPlacement, Side, limits};
+use crate::dev_menu::WARNING;
+use crate::navigation::Seabed;
+use crate::taskforce::{self, Pick, Picks, Report};
+
+const WIDTH: f32 = 460.0;
+/// What the standard way to load a ship is called.
+const STANDARD: &str = "Standard";
+
+pub struct Planning {
+    /// The level that this is for.
+    level: Level,
+    /// `None` to play with the ships that were placed in the level.
+    rules: Option<TaskForceDef>,
+    intel: Intel,
+    picks: Picks,
+    enemy: Vec<ShipPlacement>,
+    pub report: Report,
+    seed: u32,
+}
+
+/// What the player decided.
+pub enum Start {
+    /// Play the level that is already there.
+    AsPlaced,
+    /// Play this one instead.
+    With(Box<Level>),
+}
+
+impl Planning {
+    /// With the choices from last time, if it was for the same level.
+    pub fn new(level: &Level, catalog: &Catalog, seabed: &Seabed, last: Option<Self>) -> Self {
+        let battle = level.battle.clone().unwrap_or_default();
+        let last = last.filter(|last| last.level == *level);
+        let (rules, intel, picks) = match last {
+            Some(last) => (last.rules, last.intel, last.picks),
+            None => {
+                let picks = taskforce::as_placed(level, catalog);
+                (battle.taskforce, battle.intel, picks)
+            }
+        };
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        let mut planning = Self {
+            level: level.clone(),
+            rules,
+            intel,
+            picks,
+            enemy: Vec::new(),
+            report: Report::default(),
+            seed: time.map_or(1, |time| time.subsec_nanos()),
+        };
+        planning.scout(catalog, seabed);
+        planning
+    }
+
+    pub fn is_for(&self, level: &Level) -> bool {
+        self.level == *level
+    }
+
+    /// Is the player choosing ships, instead of playing with those that are
+    /// there?
+    pub fn is_picking(&self) -> bool {
+        self.rules.is_some()
+    }
+
+    /// Decide what the enemy has, and what is known about it.
+    fn scout(&mut self, catalog: &Catalog, seabed: &Seabed) {
+        let rules = self.rules.as_ref();
+        self.enemy = taskforce::draw_enemy(&self.level, catalog, seabed, rules, self.seed);
+        self.report = taskforce::report(&self.level, catalog, &self.enemy, self.intel, self.seed);
+    }
+
+    /// Returns what to play once the player is ready.
+    pub fn show(
+        &mut self,
+        context: &egui::Context,
+        battle: &BattleDef,
+        catalog: &Catalog,
+        seabed: &Seabed,
+    ) -> Option<Start> {
+        let mut start = None;
+        let height = context.content_rect().height() - 120.0;
+        egui::Window::new(&self.level.name)
+            .id(egui::Id::unique("briefing"))
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .auto_sized()
+            .collapsible(false)
+            .show(context, |ui| {
+                ui.set_width(WIDTH);
+                let scroll = egui::ScrollArea::vertical().max_height(height.max(200.0));
+                scroll.show(ui, |ui| {
+                    goals(ui, battle);
+                    ui.separator();
+                    self.show_intel(ui, catalog, seabed);
+                    ui.separator();
+                    self.show_forces(ui, catalog, seabed);
+                });
+                ui.separator();
+                let problem = self.problem(catalog);
+                if let Some(problem) = &problem {
+                    ui.colored_label(WARNING, problem);
+                }
+                ui.add_enabled_ui(problem.is_none(), |ui| {
+                    let begin = egui::Button::new(RichText::new("Begin").heading());
+                    if ui.add_sized([ui.available_width(), 32.0], begin).clicked() {
+                        start = Some(self.start(catalog, seabed));
+                    }
+                });
+            });
+        start
+    }
+
+    fn start(&self, catalog: &Catalog, seabed: &Seabed) -> Start {
+        if !self.is_picking() {
+            return Start::AsPlaced;
+        }
+        let level = &self.level;
+        let ready = taskforce::deploy(level, catalog, seabed, &self.picks, &self.enemy);
+        Start::With(Box::new(ready))
+    }
+
+    /// Why the battle can't begin.
+    fn problem(&self, catalog: &Catalog) -> Option<String> {
+        let rules = self.rules.as_ref()?;
+        let cost = taskforce::cost(&self.picks, catalog);
+        let count: usize = self.picks.iter().map(Vec::len).sum();
+        if cost > rules.points {
+            Some(format!("{} points too many", cost - rules.points))
+        } else if count == 0 {
+            Some("Take at least one warship".into())
+        } else {
+            None
+        }
+    }
+
+    fn show_intel(&mut self, ui: &mut Ui, catalog: &Catalog, seabed: &Seabed) {
+        let before = self.intel;
+        ui.horizontal(|ui| {
+            ui.strong("Intelligence");
+            ComboBox::from_id_salt("intel")
+                .selected_text(self.intel.name())
+                .show_ui(ui, |ui| {
+                    for intel in Intel::ALL {
+                        ui.selectable_value(&mut self.intel, intel, intel.name())
+                            .on_hover_text(intel.describe());
+                    }
+                });
+        });
+        if self.intel != before {
+            self.scout(catalog, seabed);
+        }
+        for line in &self.report.lines {
+            ui.label(format!("   {line}"));
+        }
+        if !self.report.areas.is_empty() {
+            ui.weak("   Circles on the radar show where they were last seen");
+        }
+    }
+
+    fn show_forces(&mut self, ui: &mut Ui, catalog: &Catalog, seabed: &Seabed) {
+        let before = self.rules.clone();
+        ui.horizontal(|ui| {
+            ui.strong("Task force");
+            let mut own = self.is_picking();
+            ui.selectable_value(&mut own, false, "As planned")
+                .on_hover_text("The ships that this battle was made with");
+            ui.selectable_value(&mut own, true, "My own")
+                .on_hover_text("Choose the warships yourself");
+            if own != self.is_picking() {
+                let designed = self.level.battle.as_ref();
+                let designed = designed.and_then(|battle| battle.taskforce.clone());
+                let usual = || TaskForceDef {
+                    points: taskforce::worth(&self.level, catalog, Side::Ally),
+                    enemy_points: 0,
+                };
+                self.rules = own.then(|| designed.unwrap_or_else(usual));
+            }
+        });
+        if self.rules.is_some() {
+            self.show_points(ui, catalog);
+            for group in 0..self.level.groups.len() {
+                if self.level.groups[group].side == Side::Ally {
+                    ui.push_id(group, |ui| self.show_group(ui, group, catalog));
+                }
+            }
+        } else {
+            for (index, group) in self.level.groups.iter().enumerate() {
+                if group.side == Side::Ally {
+                    let warships = self.level_ships(index, ShipClass::Warship, catalog);
+                    let supplies = self.level_ships(index, ShipClass::Supply, catalog);
+                    let ships = [
+                        (ShipClass::Warship, warships),
+                        (ShipClass::Supply, supplies),
+                    ];
+                    let ships = ships.iter().filter(|(_, count)| *count > 0);
+                    let ships = ships.map(|(class, n)| format!("{n} {}", class.name(*n)));
+                    let ships: Vec<String> = ships.collect();
+                    ui.label(format!("   {}: {}", group.name, ships.join(", ")));
+                }
+            }
+        }
+        if self.rules != before {
+            self.scout(catalog, seabed);
+        }
+    }
+
+    fn level_ships(&self, group: usize, class: ShipClass, catalog: &Catalog) -> usize {
+        let name = &self.level.groups[group].name;
+        let ships = self.level.ships.iter();
+        ships
+            .filter(|ship| ship.group.as_ref() == Some(name))
+            .filter_map(|ship| catalog.ships.get(&ship.ship))
+            .filter(|ship| ship.class == class)
+            .count()
+    }
+
+    /// How much both sides can spend.
+    fn show_points(&mut self, ui: &mut Ui, catalog: &Catalog) {
+        let cost = taskforce::cost(&self.picks, catalog);
+        let usual = taskforce::worth(&self.level, catalog, Side::Enemy);
+        let Some(rules) = &mut self.rules else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label("Your points");
+            ui.add(DragValue::new(&mut rules.points).range(5..=300));
+            ui.separator();
+            ui.label("Enemy");
+            let mut random = rules.enemy_points > 0;
+            let hint = "The enemy gets the ships that this battle was made with";
+            ui.selectable_value(&mut random, false, "As planned")
+                .on_hover_text(hint);
+            let hint = "Its ships, weapons and starting place are drawn anew each time";
+            ui.selectable_value(&mut random, true, "Random")
+                .on_hover_text(hint);
+            match (random, rules.enemy_points) {
+                (false, _) => rules.enemy_points = 0,
+                (true, 0) => rules.enemy_points = usual.max(10),
+                _ => {}
+            }
+            if random {
+                let points = DragValue::new(&mut rules.enemy_points).range(10..=240);
+                ui.add(points.suffix(" points"));
+            }
+        });
+        let share = cost as f32 / rules.points.max(1) as f32;
+        let bar = egui::ProgressBar::new(share.min(1.0))
+            .desired_height(16.0)
+            .text(format!("{cost} of {} points used", rules.points));
+        ui.add(bar);
+    }
+
+    fn show_group(&mut self, ui: &mut Ui, group: usize, catalog: &Catalog) {
+        let supplies = self.level_ships(group, ShipClass::Supply, catalog);
+        let total: usize = self.picks.iter().map(Vec::len).sum();
+        let left = self.rules.as_ref().map_or(0, |rules| rules.points);
+        let left = left.saturating_sub(taskforce::cost(&self.picks, catalog));
+        ui.add_space(4.0);
+        ui.label(RichText::new(&self.level.groups[group].name).strong());
+        if supplies > 0 {
+            let class = ShipClass::Supply.name(supplies);
+            ui.weak(format!("   {supplies} {class}, given by the mission"));
+        }
+        let picks = &mut self.picks[group];
+        let mut remove = None;
+        for (index, pick) in picks.iter_mut().enumerate() {
+            let Some(ship) = catalog.ships.get(&pick.ship) else {
+                continue;
+            };
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text("Leave it").clicked() {
+                        remove = Some(index);
+                    }
+                    ui.label(format!("{} ({} points)", ship.name, ship.cost));
+                    choose_loadout(ui, pick, ship, catalog);
+                });
+            });
+        }
+        if let Some(index) = remove {
+            picks.remove(index);
+        }
+        let room = total + self.enemy.len() + 8 < limits::SHIPS;
+        ui.horizontal_wrapped(|ui| {
+            for (id, ship) in &catalog.ships {
+                if ship.class != ShipClass::Warship {
+                    continue;
+                }
+                let text = format!("+ {} ({})", ship.name, ship.cost);
+                let affordable = room && ship.cost <= left;
+                if ui
+                    .add_enabled(affordable, egui::Button::new(text))
+                    .clicked()
+                {
+                    picks.push(Pick {
+                        ship: id.clone(),
+                        loadout: None,
+                    });
+                }
+            }
+        });
+    }
+}
+
+fn goals(ui: &mut Ui, battle: &BattleDef) {
+    ui.label(&battle.briefing);
+    ui.add_space(6.0);
+    for (side, title) in [
+        (Side::Ally, "You win if you"),
+        (Side::Enemy, "The enemy wins if it can"),
+    ] {
+        ui.strong(title);
+        for goal in battle.goals.iter().filter(|goal| goal.side == side) {
+            ui.label(format!("   {}", goal.goal.describe()));
+        }
+    }
+    egui::CollapsingHeader::new("How to fight").show(ui, |ui| {
+        ui.weak(
+            "Click a group to command it. An active radar finds ships up to the horizon, but \
+             can be heard from much further away. Your ships ask before they fire missiles; \
+             only CIWS, chaff and flares are used without asking. A chaff screen hides a \
+             group from radar for ten minutes, which is enough to break off.",
+        );
+    });
+}
+
+/// Which weapons the ship takes, with what that means for its missiles.
+fn choose_loadout(ui: &mut Ui, pick: &mut Pick, ship: &ShipDef, catalog: &Catalog) {
+    if ship.loadouts.is_empty() {
+        return;
+    }
+    let stores = |loadout: Option<&str>| {
+        let equipment = catalog.arsenal.equip(ship, loadout).unwrap_or_default();
+        let stores = equipment.stores().into_iter();
+        let stores = stores.map(|(munition, count)| format!("{count} {}", munition.name));
+        stores.collect::<Vec<_>>().join("\n")
+    };
+    ComboBox::from_id_salt("loadout")
+        .selected_text(pick.loadout.as_deref().unwrap_or(STANDARD))
+        .show_ui(ui, |ui| {
+            let named = ship.loadouts.iter().map(|loadout| Some(&loadout.name));
+            for loadout in std::iter::once(None).chain(named) {
+                let name = loadout.map_or(STANDARD, |name| name);
+                ui.selectable_value(&mut pick.loadout, loadout.cloned(), name)
+                    .on_hover_ui(|ui| {
+                        ui.label(stores(loadout.map(String::as_str)));
+                    });
+            }
+        })
+        .response
+        .on_hover_ui(|ui| {
+            ui.label(stores(pick.loadout.as_deref()));
+        });
+}

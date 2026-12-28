@@ -1,0 +1,508 @@
+//! Preparing a battle: the player spends points on warships, the enemy can be
+//! drawn at random, and reports tell the player something about it, but not
+//! everything. All of this happens before the scene is built: the result is an
+//! ordinary level.
+
+use std::collections::BTreeMap;
+
+use glam::Vec2;
+
+use crate::combat::random::Random;
+use crate::combat::scenario::{Intel, TaskForceDef};
+use crate::data::{Catalog, Level, ShipClass, ShipPlacement, Side, limits};
+use crate::navigation::Seabed;
+
+/// Metres between ships that were added to a group.
+const SPACING: f32 = 750.0;
+/// Metres by which a random enemy may start away from where it was placed.
+const SHIFT: f32 = 8000.0;
+/// Water that has to be left under the keel where ships are placed, and metres
+/// around them in which it has to be that deep.
+const UNDER_KEEL: f32 = 4.0;
+const CLEARANCE: f32 = 200.0;
+/// Enough for a large battle, and leaves room for the other side.
+const MOST_ENEMIES: usize = 24;
+
+/// A warship that the player wants.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    /// Its id in the catalog.
+    pub ship: String,
+    pub loadout: Option<String>,
+}
+
+/// What the player wants in each group, in the order of the level's groups.
+pub type Picks = Vec<Vec<Pick>>;
+
+/// What the player is told about the enemy.
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub lines: Vec<String>,
+    /// Where the enemy was seen.
+    pub areas: Vec<Area>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Area {
+    pub name: String,
+    pub position: Vec2,
+    pub radius: f32,
+}
+
+fn class_of(placement: &ShipPlacement, catalog: &Catalog) -> ShipClass {
+    let ship = catalog.ships.get(&placement.ship);
+    ship.map_or(ShipClass::Warship, |ship| ship.class)
+}
+
+fn cost_of(ship: &str, catalog: &Catalog) -> u32 {
+    catalog.ships.get(ship).map_or(0, |ship| ship.cost)
+}
+
+/// The placements of a group's ships of one class.
+fn members<'a>(
+    level: &'a Level,
+    catalog: &'a Catalog,
+    group: usize,
+    class: ShipClass,
+) -> impl Iterator<Item = &'a ShipPlacement> {
+    let name = &level.groups[group].name;
+    let ships = level.ships.iter();
+    ships.filter(move |s| s.group.as_ref() == Some(name) && class_of(s, catalog) == class)
+}
+
+/// The warships that the level was made with.
+pub fn as_placed(level: &Level, catalog: &Catalog) -> Picks {
+    (0..level.groups.len())
+        .map(|group| {
+            if level.groups[group].side != Side::Ally {
+                return Vec::new();
+            }
+            members(level, catalog, group, ShipClass::Warship)
+                .map(|ship| Pick {
+                    ship: ship.ship.clone(),
+                    loadout: ship.loadout.clone(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+pub fn cost(picks: &Picks, catalog: &Catalog) -> u32 {
+    let ships = picks.iter().flatten();
+    ships.map(|pick| cost_of(&pick.ship, catalog)).sum()
+}
+
+/// Points that the warships of a side in the level are worth.
+pub fn worth(level: &Level, catalog: &Catalog, side: Side) -> u32 {
+    (0..level.ships.len())
+        .filter(|&ship| level.side_of(ship) == Some(side))
+        .filter(|&ship| class_of(&level.ships[ship], catalog) == ShipClass::Warship)
+        .map(|ship| cost_of(&level.ships[ship].ship, catalog))
+        .sum()
+}
+
+/// The enemy's ships: as they were placed, or drawn at random.
+pub fn draw_enemy(
+    level: &Level,
+    catalog: &Catalog,
+    seabed: &Seabed,
+    rules: Option<&TaskForceDef>,
+    seed: u32,
+) -> Vec<ShipPlacement> {
+    let placed: Vec<ShipPlacement> = (0..level.ships.len())
+        .filter(|&ship| level.side_of(ship) == Some(Side::Enemy))
+        .map(|ship| level.ships[ship].clone())
+        .collect();
+    let budget = rules.map_or(0, |rules| rules.enemy_points);
+    if budget == 0 {
+        return placed;
+    }
+    let mut random = Random::new(seed);
+
+    // Everything moves together, so that escorts stay with their convoy.
+    let shift = (0..40)
+        .map(|_| Vec2::from_angle(random.range(0.0, 6.28)) * random.range(0.0, SHIFT))
+        .find(|shift| {
+            placed.iter().all(|ship| {
+                let from = Vec2::from(ship.position);
+                let draught = catalog.ships.get(&ship.ship).map_or(10.0, |s| s.draught);
+                is_reachable(seabed, from, from + *shift, draught)
+            })
+        })
+        .unwrap_or_default();
+    let moved = |ship: &ShipPlacement| {
+        let mut ship = ship.clone();
+        ship.position = (Vec2::from(ship.position) + shift).round().to_array();
+        ship
+    };
+
+    let groups: Vec<usize> = (0..level.groups.len())
+        .filter(|&group| level.groups[group].side == Side::Enemy)
+        .collect();
+    let slots = |group: usize| -> Vec<ShipPlacement> {
+        let ships = members(level, catalog, group, ShipClass::Warship);
+        ships.map(moved).collect()
+    };
+    // Warships go where there were warships, if there were any.
+    let mut manned: Vec<usize> = groups.clone();
+    manned.retain(|&group| !slots(group).is_empty());
+    let groups = if manned.is_empty() { groups } else { manned };
+
+    let mut fleet: Vec<ShipPlacement> = placed
+        .iter()
+        .filter(|ship| class_of(ship, catalog) != ShipClass::Warship)
+        .map(moved)
+        .collect();
+    let mut picks: BTreeMap<usize, Vec<Pick>> = BTreeMap::new();
+    let mut left = budget;
+    for number in 0..MOST_ENEMIES {
+        let ships = catalog.ships.iter();
+        let affordable: Vec<_> = ships
+            .filter(|(_, ship)| ship.class == ShipClass::Warship && ship.cost.max(1) <= left)
+            .collect();
+        if affordable.is_empty() || groups.is_empty() {
+            break;
+        }
+        let (id, ship) = affordable[choose(&mut random, affordable.len())];
+        left -= ship.cost.max(1);
+        let loadout = choose(&mut random, ship.loadouts.len() + 1);
+        let loadout = loadout.checked_sub(1);
+        // One for every group first.
+        let group = match groups.get(number) {
+            Some(group) => *group,
+            None => groups[choose(&mut random, groups.len())],
+        };
+        picks.entry(group).or_default().push(Pick {
+            ship: id.clone(),
+            loadout: loadout.map(|i| ship.loadouts[i].name.clone()),
+        });
+    }
+    for (group, picks) in picks {
+        let slots = slots(group);
+        let name = &level.groups[group].name;
+        station(&mut fleet, &picks, &slots, name, catalog, seabed);
+    }
+    fleet
+}
+
+/// The level to play: the picked ships instead of the allied warships that were
+/// placed, against this enemy.
+pub fn deploy(
+    level: &Level,
+    catalog: &Catalog,
+    seabed: &Seabed,
+    picks: &Picks,
+    enemy: &[ShipPlacement],
+) -> Level {
+    let mut ready = level.clone();
+    ready.ships = (0..level.ships.len())
+        .filter(|&ship| level.side_of(ship) != Some(Side::Enemy))
+        .filter(|&ship| {
+            let is_warship = class_of(&level.ships[ship], catalog) == ShipClass::Warship;
+            level.side_of(ship).is_none() || !is_warship
+        })
+        .map(|ship| level.ships[ship].clone())
+        .collect();
+    for (group, picks) in picks.iter().enumerate().take(level.groups.len()) {
+        if level.groups[group].side != Side::Ally {
+            continue;
+        }
+        let slots: Vec<_> = members(level, catalog, group, ShipClass::Warship)
+            .cloned()
+            .collect();
+        let name = &level.groups[group].name;
+        station(&mut ready.ships, picks, &slots, name, catalog, seabed);
+    }
+    ready.ships.extend_from_slice(enemy);
+    if let Some(battle) = &mut ready.battle {
+        battle.taskforce = None; // it has been picked
+    }
+    ready
+}
+
+/// Put ships into a group: first where the level had some, then around those.
+fn station(
+    fleet: &mut Vec<ShipPlacement>,
+    picks: &[Pick],
+    slots: &[ShipPlacement],
+    group: &str,
+    catalog: &Catalog,
+    seabed: &Seabed,
+) {
+    // Without a place of its own, a group starts with ships of the same group,
+    // or else with any others of its side.
+    let same = |ship: &&ShipPlacement| ship.group.as_deref() == Some(group);
+    let anchor = slots.first().or(fleet.iter().find(same)).or(fleet.first());
+    let (anchor, heading) = anchor.map_or((Vec2::ZERO, 0.0), |ship| {
+        (Vec2::from(ship.position), ship.heading)
+    });
+    for (index, pick) in picks.iter().enumerate() {
+        let (position, heading) = match slots.get(index) {
+            Some(slot) => (slot.position, slot.heading),
+            None => {
+                let draught = catalog.ships.get(&pick.ship).map_or(10.0, |s| s.draught);
+                // Places that belong to ships of this group that come later.
+                let reserved = slots.iter().skip(index);
+                let taken = fleet
+                    .iter()
+                    .chain(reserved)
+                    .map(|ship| ship.position.into());
+                let taken: Vec<Vec2> = taken.collect();
+                let place = find_room(seabed, anchor, draught, &taken);
+                (place.round().to_array(), heading)
+            }
+        };
+        fleet.push(ShipPlacement {
+            ship: pick.ship.clone(),
+            position,
+            heading,
+            loadout: pick.loadout.clone(),
+            group: Some(group.into()),
+        });
+    }
+}
+
+fn find_room(seabed: &Seabed, anchor: Vec2, draught: f32, taken: &[Vec2]) -> Vec2 {
+    let spots = (1..12).flat_map(|ring| {
+        let count = ring * 6;
+        (0..count).map(move |i| {
+            let angle = i as f32 / count as f32 * std::f32::consts::TAU;
+            anchor + Vec2::from_angle(angle) * ring as f32 * SPACING
+        })
+    });
+    let mut spots = spots.filter(|spot| {
+        taken
+            .iter()
+            .all(|other| other.distance(*spot) > SPACING * 0.8)
+            && is_reachable(seabed, anchor, *spot, draught)
+    });
+    spots.next().unwrap_or(anchor)
+}
+
+/// Is it deep enough on the straight way there, and within the map?
+fn is_reachable(seabed: &Seabed, from: Vec2, to: Vec2, draught: f32) -> bool {
+    let deep = |at: Vec2| {
+        let height = seabed.height(at);
+        height.is_none_or(|height| height < -(draught + UNDER_KEEL))
+    };
+    let around = (0..8).map(|i| Vec2::from_angle(i as f32 * 0.785) * CLEARANCE);
+    let steps = (from.distance(to) / 100.0).ceil().max(1.0) as usize;
+    to.abs().max_element() < limits::POSITION - 1000.0
+        && around.into_iter().all(|offset| deep(to + offset))
+        && (1..=steps).all(|i| deep(from.lerp(to, i as f32 / steps as f32)))
+}
+
+fn choose(random: &mut Random, count: usize) -> usize {
+    ((random.next() * count as f32) as usize).min(count.saturating_sub(1))
+}
+
+/// Tell the player about `enemy`, as well as `intel` allows.
+pub fn report(
+    level: &Level,
+    catalog: &Catalog,
+    enemy: &[ShipPlacement],
+    intel: Intel,
+    seed: u32,
+) -> Report {
+    let mut random = Random::new(seed ^ 0x5eed);
+    let mut report = Report::default();
+    if intel == Intel::None || enemy.is_empty() {
+        let text = "We know nothing about the enemy's strength or position.";
+        report.lines.push(text.into());
+        return report;
+    }
+    let middle = |ships: &[&ShipPlacement]| -> Vec2 {
+        let sum: Vec2 = ships.iter().map(|ship| Vec2::from(ship.position)).sum();
+        sum / ships.len().max(1) as f32
+    };
+    let all: Vec<&ShipPlacement> = enemy.iter().collect();
+    let area = |name: &str, ships: &[&ShipPlacement], extra: f32, random: &mut Random| {
+        let center = middle(ships);
+        let reach = ships
+            .iter()
+            .map(|ship| center.distance(ship.position.into()))
+            .fold(0.0, f32::max);
+        // All of them are inside, but not in the middle.
+        let off = Vec2::from_angle(random.range(0.0, 6.28)) * extra * random.range(0.3, 0.95);
+        Area {
+            name: name.into(),
+            position: center + off,
+            radius: reach + extra,
+        }
+    };
+    match intel {
+        Intel::None => {}
+        Intel::Rough => {
+            let warship = |ship: &&ShipPlacement| class_of(ship, catalog) == ShipClass::Warship;
+            let count = enemy.iter().filter(warship).count() as u32;
+            // The truth can be anywhere in the range.
+            let spread = (count / 3).max(1);
+            let below = choose(&mut random, spread as usize * 2 + 1) as u32;
+            let least = count.saturating_sub(below).max(1);
+            let most = (least + spread * 2).max(count);
+            report.lines.push(format!("{least} to {most} warships"));
+            if count < enemy.len() as u32 {
+                report.lines.push("They escort supply ships".into());
+            }
+            let own: Vec<&ShipPlacement> = (0..level.ships.len())
+                .filter(|&ship| level.side_of(ship) == Some(Side::Ally))
+                .map(|ship| &level.ships[ship])
+                .collect();
+            let way = middle(&all) - middle(&own);
+            report
+                .lines
+                .push(format!("Probably somewhere to the {} of you", compass(way)));
+        }
+        Intel::Good => {
+            report.lines.push(list(&all, catalog, false));
+            report.areas.push(area("Enemy", &all, 9000.0, &mut random));
+        }
+        Intel::Exact => {
+            let groups = level.groups.iter();
+            let groups = groups.filter(|group| group.side == Side::Enemy);
+            for (index, group) in groups.enumerate() {
+                let ships = all.iter().copied();
+                let ships: Vec<_> = ships
+                    .filter(|ship| ship.group.as_ref() == Some(&group.name))
+                    .collect();
+                if ships.is_empty() {
+                    continue;
+                }
+                let name = format!("Enemy group {}", index + 1);
+                let text = format!("{name}: {}", list(&ships, catalog, true));
+                report.lines.push(text);
+                report.areas.push(area(&name, &ships, 3500.0, &mut random));
+            }
+        }
+    }
+    report
+}
+
+/// "3 × Arleigh Burke, 2 × Supply ship"
+fn list(ships: &[&ShipPlacement], catalog: &Catalog, loadouts: bool) -> String {
+    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+    for ship in ships {
+        let mut name = match catalog.ships.get(&ship.ship) {
+            Some(known) => known.name.clone(),
+            None => ship.ship.clone(),
+        };
+        if let Some(loadout) = ship.loadout.as_ref().filter(|_| loadouts) {
+            name += &format!(" ({})", loadout.to_lowercase());
+        }
+        *counts.entry(name).or_default() += 1;
+    }
+    let counts = counts
+        .iter()
+        .map(|(name, count)| format!("{count} × {name}"));
+    counts.collect::<Vec<_>>().join(", ")
+}
+
+fn compass(way: Vec2) -> &'static str {
+    const NAMES: [&str; 8] = [
+        "north",
+        "north-east",
+        "east",
+        "south-east",
+        "south",
+        "south-west",
+        "west",
+        "north-west",
+    ];
+    let heading = way.x.atan2(-way.y).to_degrees().rem_euclid(360.0);
+    NAMES[(heading / 45.0).round() as usize % 8]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::level_path;
+
+    fn fleet_action() -> (Level, Catalog) {
+        let level = Level::load(&level_path("fleet_action")).unwrap();
+        (level, Catalog::load().0)
+    }
+
+    fn count(ships: &[ShipPlacement], group: &str) -> usize {
+        let ships = ships.iter();
+        ships.filter(|s| s.group.as_deref() == Some(group)).count()
+    }
+
+    #[test]
+    fn picked_ships_replace_the_placed_ones() {
+        let (level, catalog) = fleet_action();
+        let seabed = Seabed::default();
+        let mut picks = as_placed(&level, &catalog);
+        assert_eq!(cost(&picks, &catalog), worth(&level, &catalog, Side::Ally));
+        // The first two groups are the player's.
+        picks[0][0].loadout = Some("Strike".into());
+        for _ in 0..7 {
+            let pick = picks[0][1].clone();
+            picks[0].push(pick);
+        }
+        picks[1].clear();
+        let enemy = draw_enemy(&level, &catalog, &seabed, None, 1);
+        let ready = deploy(&level, &catalog, &seabed, &picks, &enemy);
+        ready.check_limits().unwrap();
+        assert_eq!(count(&ready.ships, "Alpha"), 9);
+        assert_eq!(count(&ready.ships, "Bravo"), 0);
+        assert_eq!(count(&ready.ships, "Red one"), 2);
+        assert_eq!(ready.ships[0].loadout.as_deref(), Some("Strike"));
+        assert_eq!(ready.ships[0].position, level.ships[0].position);
+        for (i, a) in ready.ships.iter().enumerate() {
+            for b in &ready.ships[i + 1..] {
+                let apart = Vec2::from(a.position).distance(b.position.into());
+                assert!(apart > 500.0, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_random_enemy_stays_within_its_points() {
+        let (level, catalog) = fleet_action();
+        let rules = TaskForceDef {
+            points: 40,
+            enemy_points: 65,
+        };
+        let draw = |seed| draw_enemy(&level, &catalog, &Seabed::default(), Some(&rules), seed);
+        for seed in 1..20 {
+            let enemy = draw(seed);
+            let price: u32 = enemy.iter().map(|s| cost_of(&s.ship, &catalog)).sum();
+            assert!((56..=65).contains(&price), "{price}");
+            assert!(count(&enemy, "Red one") > 0 && count(&enemy, "Red two") > 0);
+        }
+        assert_eq!(draw(3), draw(3));
+        assert_ne!(draw(3), draw(4));
+    }
+
+    #[test]
+    fn reports_are_true_but_not_complete() {
+        let (level, catalog) = fleet_action();
+        let enemy = draw_enemy(&level, &catalog, &Seabed::default(), None, 1);
+        for seed in 1..60 {
+            let tell = |intel| report(&level, &catalog, &enemy, intel, seed);
+            assert!(tell(Intel::None).areas.is_empty());
+            let rough = tell(Intel::Rough);
+            assert!(rough.areas.is_empty());
+            let words: Vec<&str> = rough.lines[0].split(' ').collect();
+            let (least, most): (u32, u32) = (words[0].parse().unwrap(), words[2].parse().unwrap());
+            assert!(
+                least <= 4 && most >= 4 && least < most,
+                "{}",
+                rough.lines[0]
+            );
+            assert!(rough.lines[1].contains("north-east"), "{}", rough.lines[1]);
+            let good = tell(Intel::Good);
+            assert!(good.lines[0].starts_with("4 × "), "{:?}", good.lines);
+            let exact = tell(Intel::Exact);
+            assert_eq!(exact.areas.len(), 2);
+            for ship in &enemy {
+                let inside = |area: &Area| {
+                    let place = Vec2::from(ship.position);
+                    area.position.distance(place) <= area.radius
+                };
+                assert!(good.areas.iter().all(inside));
+                assert!(exact.areas.iter().any(inside));
+            }
+        }
+    }
+}

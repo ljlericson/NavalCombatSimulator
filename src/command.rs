@@ -8,6 +8,7 @@
 use egui::{Align2, Color32, ComboBox, DragValue, RichText, Slider, Stroke, Ui};
 use glam::Vec2;
 
+use crate::combat::weapons::Role;
 use crate::combat_ui::{describe_contact, draw_marks};
 use crate::data::{Catalog, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
@@ -163,6 +164,9 @@ impl Command {
     pub fn on_event(&mut self, event: &GameEvent, scene: &Scene) {
         match event {
             GameEvent::OrderFinished { group, order } if scene.may_command(*group) => {
+                if let Order::Escort { .. } = order {
+                    return; // whoever it protected is gone, which is no success
+                }
                 let name = &scene.fleet.groups[*group].name;
                 self.tell(format!("{name}: done, {order}"));
             }
@@ -511,7 +515,16 @@ impl Command {
             if ships == 1 { "ship" } else { "ships" },
             group.knots
         ));
-        let orders: Vec<_> = group.orders().map(Order::to_string).collect();
+        let orders: Vec<_> = group
+            .orders()
+            .map(|order| match order {
+                Order::Escort { group } => {
+                    let other = scene.fleet.groups.get(*group);
+                    format!("escort {}", other.map_or("nobody", |other| &other.name))
+                }
+                other => other.to_string(),
+            })
+            .collect();
         if orders.is_empty() {
             ui.label("Waiting for orders");
         }
@@ -537,27 +550,30 @@ impl Command {
     ) {
         let group = &scene.fleet.groups[index];
         let mut order = None;
-        ui.horizontal(|ui| {
-            ui.strong("Radar");
-            for (mode, name, hint) in [
-                (
-                    RadarMode::Active,
-                    "Active",
-                    "Finds ships up to the horizon and guides interceptors, but the enemy \
+        let has_radar = |ship: &usize| scene.fleet.ships[*ship].equipment.radar.is_some();
+        if group.members.iter().any(has_radar) {
+            ui.horizontal(|ui| {
+                ui.strong("Radar");
+                for (mode, name, hint) in [
+                    (
+                        RadarMode::Active,
+                        "Active",
+                        "Finds ships up to the horizon and guides interceptors, but the enemy \
                      hears it from far beyond the horizon",
-                ),
-                (
-                    RadarMode::Passive,
-                    "Passive",
-                    "Only listens to the radars of others",
-                ),
-            ] {
-                let chosen = ui.selectable_label(group.radar == mode, name);
-                if chosen.on_hover_text(hint).clicked() {
-                    order = Some(Order::Radar { mode });
+                    ),
+                    (
+                        RadarMode::Passive,
+                        "Passive",
+                        "Only listens to the radars of others",
+                    ),
+                ] {
+                    let chosen = ui.selectable_label(group.radar == mode, name);
+                    if chosen.on_hover_text(hint).clicked() {
+                        order = Some(Order::Radar { mode });
+                    }
                 }
-            }
-        });
+            });
+        }
 
         ui.strong("Contacts");
         let center = scene.fleet.center(index).unwrap_or_default();
@@ -597,6 +613,24 @@ impl Command {
             }
         } else if !picture.contacts.is_empty() {
             ui.weak("Select one to attack it");
+        }
+
+        let rockets: u32 = group
+            .members
+            .iter()
+            .map(|&ship| scene.fleet.ships[ship].equipment.count(Role::Screen))
+            .sum();
+        let screen = egui::Button::new(format!("Chaff screen ({rockets} rockets left)"))
+            .min_size([ui.available_width(), 24.0].into());
+        let hint = "Rockets hang a curtain of chaff between the group and the nearest enemy. No \
+                    radar sees through it for ten minutes, not yours either. Go passive as \
+                    well, or your radar can still be heard, and sail away behind it.";
+        if ui
+            .add_enabled(rockets > 0, screen)
+            .on_hover_text(hint)
+            .clicked()
+        {
+            order = Some(Order::ChaffScreen);
         }
 
         let members = group.members.clone();
@@ -683,6 +717,20 @@ impl Command {
         });
         if wide_button(ui, "Stop").clicked() {
             order = Some(Order::Stop);
+        }
+        let others: Vec<usize> = (0..scene.fleet.groups.len())
+            .filter(|&other| scene.fleet.can_escort(index, other))
+            .collect();
+        if !others.is_empty() {
+            ui.menu_button("Escort a group...", |ui| {
+                for other in others {
+                    if ui.button(&scene.fleet.groups[other].name).clicked() {
+                        order = Some(Order::Escort { group: other });
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Sail around it, and shoot down what is fired at it");
         }
 
         ui.horizontal(|ui| {

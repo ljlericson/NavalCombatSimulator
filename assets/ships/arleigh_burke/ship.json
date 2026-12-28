@@ -1,6 +1,6 @@
 {
   "name": "USS Arleigh Burke (DDG-51)",
-  "model": "../../AB_D/scene.gltf",
+  "model": "../../models/arleigh_burke/scene.gltf",
   "model_heading": 180,
   "scale": 1.0,
   "draught": 9.4,
@@ -9,17 +9,226 @@
   "max_speed": 30,
   "turning_radius": 300,
   "displacement": 8300,
-  "radar": { "name": "AN/SPY-1D", "height": 16, "range": 300000, "channels": 3 },
+  "class": "warship",
+  "cost": 10,
+  "radar": {
+    "name": "AN/SPY-1D",
+    "height": 16,
+    "range": 300000,
+    "channels": 3
+  },
   "weapons": [
-    { "mount": "mk45", "position": [0, 10, 53], "facing": 0, "arc": 300, "capacity": 600, "load": { "5in": 600 } },
-    { "mount": "mk41", "name": "Forward VLS", "position": [0, 9, 42], "capacity": 29, "load": { "sm2": 17, "essm": 16, "tomahawk": 8 } },
-    { "mount": "phalanx", "name": "Forward CIWS", "position": [0, 13.4, 33.9], "facing": 0, "arc": 270, "capacity": 1550, "load": { "20mm": 1550 } },
-    { "mount": "mk38", "name": "Starboard Mk 38", "position": [9.8, 7.8, -0.4], "facing": 90, "arc": 160, "capacity": 1500, "load": { "25mm": 1500 } },
-    { "mount": "mk38", "name": "Port Mk 38", "position": [-9.8, 7.8, -0.2], "facing": 270, "arc": 160, "capacity": 1500, "load": { "25mm": 1500 } },
-    { "mount": "phalanx", "name": "Aft CIWS", "position": [0, 12.6, -26.4], "facing": 180, "arc": 270, "capacity": 1550, "load": { "20mm": 1550 } },
-    { "mount": "mk32", "name": "Port torpedo tubes", "position": [-7, 9, -30], "facing": 270, "arc": 180, "capacity": 3, "load": { "mk46": 3 } },
-    { "mount": "mk32", "name": "Starboard torpedo tubes", "position": [7, 9, -30], "facing": 90, "arc": 180, "capacity": 3, "load": { "mk46": 3 } },
-    { "mount": "mk41", "name": "Aft VLS", "position": [0, 10, -36], "capacity": 61, "load": { "sm2": 41, "essm": 16, "tomahawk": 16 } },
-    { "mount": "mk141", "name": "Harpoon launchers", "position": [0, 9, -48], "capacity": 8, "load": { "harpoon": 8 } }
+    {
+      "mount": "mk45",
+      "position": [
+        0,
+        10,
+        53
+      ],
+      "facing": 0,
+      "arc": 300,
+      "capacity": 600,
+      "load": {
+        "5in": 600
+      }
+    },
+    {
+      "mount": "mk41",
+      "name": "Forward VLS",
+      "position": [
+        0,
+        9,
+        42
+      ],
+      "capacity": 29,
+      "load": {
+        "sm2": 17,
+        "essm": 16,
+        "tomahawk": 8
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Forward CIWS",
+      "position": [
+        0,
+        13.4,
+        33.9
+      ],
+      "facing": 0,
+      "arc": 270,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "mk38",
+      "name": "Starboard Mk 38",
+      "position": [
+        9.8,
+        7.8,
+        -0.4
+      ],
+      "facing": 90,
+      "arc": 160,
+      "capacity": 1500,
+      "load": {
+        "25mm": 1500
+      }
+    },
+    {
+      "mount": "mk38",
+      "name": "Port Mk 38",
+      "position": [
+        -9.8,
+        7.8,
+        -0.2
+      ],
+      "facing": 270,
+      "arc": 160,
+      "capacity": 1500,
+      "load": {
+        "25mm": 1500
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Aft CIWS",
+      "position": [
+        0,
+        12.6,
+        -26.4
+      ],
+      "facing": 180,
+      "arc": 270,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Port torpedo tubes",
+      "position": [
+        -7,
+        9,
+        -30
+      ],
+      "facing": 270,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Starboard torpedo tubes",
+      "position": [
+        7,
+        9,
+        -30
+      ],
+      "facing": 90,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk41",
+      "name": "Aft VLS",
+      "position": [
+        0,
+        10,
+        -36
+      ],
+      "capacity": 61,
+      "load": {
+        "sm2": 41,
+        "essm": 16,
+        "tomahawk": 16
+      }
+    },
+    {
+      "mount": "mk141",
+      "name": "Harpoon launchers",
+      "position": [
+        0,
+        9,
+        -48
+      ],
+      "capacity": 8,
+      "load": {
+        "harpoon": 8
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Port decoy launchers",
+      "position": [
+        -8,
+        12,
+        8
+      ],
+      "facing": 270,
+      "arc": 360,
+      "capacity": 40,
+      "load": {
+        "chaff": 18,
+        "flare": 12,
+        "chaff_rocket": 10
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Starboard decoy launchers",
+      "position": [
+        8,
+        12,
+        8
+      ],
+      "facing": 90,
+      "arc": 360,
+      "capacity": 40,
+      "load": {
+        "chaff": 18,
+        "flare": 12,
+        "chaff_rocket": 10
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Air defence",
+      "load": {
+        "Forward VLS": {
+          "sm2": 21,
+          "essm": 32
+        },
+        "Aft VLS": {
+          "sm2": 45,
+          "essm": 48,
+          "tomahawk": 4
+        }
+      }
+    },
+    {
+      "name": "Strike",
+      "load": {
+        "Forward VLS": {
+          "sm2": 11,
+          "essm": 8,
+          "tomahawk": 16
+        },
+        "Aft VLS": {
+          "sm2": 21,
+          "essm": 16,
+          "tomahawk": 36
+        }
+      }
+    }
   ]
 }

@@ -8,7 +8,7 @@ use std::{
 
 use glam::Vec2;
 
-use crate::data::{Level, Side};
+use crate::data::{Level, ShipClass, Side};
 use crate::navigation::{Chart, Seabed};
 use crate::orders::{Department, Order, RadarMode, direction};
 use crate::ship::{Detour, KNOT, Pace, Ship, Track, UNDER_KEEL};
@@ -27,6 +27,15 @@ const PATIENCE: f32 = 40.0;
 const ELBOW_ROOM: f32 = 0.5;
 /// Metres per second below which a damaged ship is left behind.
 const CRIPPLED: f32 = 2.0;
+/// Metres from the middle of a convoy at which escorts sail.
+const ESCORT_DISTANCE: f32 = 2200.0;
+/// Escorts aim for where their station will be after this many seconds, so that
+/// they never have to stop and wait.
+const ESCORT_LEAD: f32 = 240.0;
+/// Metres that a station may drift before escorts change their course.
+const ESCORT_SLACK: f32 = 500.0;
+/// Seconds in which an escort tries to close a gap to its station.
+const CATCH_UP: f32 = 90.0;
 
 #[derive(Default)]
 pub struct Fleet {
@@ -46,6 +55,8 @@ pub struct Group {
     pub radar: RadarMode,
     /// The contact to attack. Fire control clears it when it is done.
     pub attack: Option<u32>,
+    /// A chaff screen was ordered, but not fired yet.
+    pub screen: bool,
     queues: BTreeMap<Department, Queue>,
 }
 
@@ -72,6 +83,7 @@ impl Group {
             side: Side::Ally,
             radar: RadarMode::Active,
             attack: None,
+            screen: false,
             queues: BTreeMap::new(),
         }
     }
@@ -81,6 +93,29 @@ impl Group {
         self.queues
             .values()
             .flat_map(|queue| queue.current.iter().chain(&queue.waiting))
+    }
+
+    /// The group that this one is escorting right now.
+    pub fn escorting(&self) -> Option<usize> {
+        match self.queues.get(&Department::Helm)?.current {
+            Some(Order::Escort { group }) => Some(group),
+            _ => None,
+        }
+    }
+
+    /// Follow the group that an escort order means to its new place in the
+    /// list, or drop the order if that group is gone.
+    fn renumber(&mut self, new_index: impl Fn(usize) -> Option<usize>) {
+        let renumbered = |order: Order| match order {
+            Order::Escort { group } => Some(Order::Escort {
+                group: new_index(group)?,
+            }),
+            other => Some(other),
+        };
+        for queue in self.queues.values_mut() {
+            queue.current = queue.current.and_then(renumbered);
+            queue.waiting = queue.waiting.drain(..).filter_map(renumbered).collect();
+        }
     }
 }
 
@@ -133,6 +168,9 @@ impl Fleet {
             self.groups.push(taken);
             sources.push(source);
         }
+        for group in &mut self.groups {
+            group.renumber(|old| sources.iter().position(|source| *source == Some(old)));
+        }
         for (index, ship) in self.ships.iter_mut().enumerate() {
             if ship.damage.is_lost() {
                 continue;
@@ -161,6 +199,13 @@ impl Fleet {
     /// Which side a ship is on. `None` if it isn't in a group.
     pub fn side_of(&self, ship: usize) -> Option<Side> {
         self.group_of(ship).map(|group| self.groups[group].side)
+    }
+
+    /// Are there ships of this kind in the group?
+    pub fn has_class(&self, group: usize, class: ShipClass) -> bool {
+        let members = self.groups.get(group).map(|group| &group.members);
+        let mut members = members.into_iter().flatten();
+        members.any(|&ship| self.ships[ship].hull.class == class)
     }
 
     pub fn has_enemies(&self) -> bool {
@@ -202,7 +247,9 @@ impl Fleet {
         }
         // Break off what the group was doing.
         match stopped {
-            Some(Order::MoveBy { .. } | Order::MoveTo { .. }) => self.begin(group, &Order::Stop),
+            Some(Order::MoveBy { .. } | Order::MoveTo { .. } | Order::Escort { .. }) => {
+                self.begin(group, &Order::Stop)
+            }
             Some(Order::Attack { .. }) => self.begin(group, &Order::CeaseFire),
             _ => {}
         }
@@ -240,6 +287,7 @@ impl Fleet {
     /// Returns the orders that were finished, with the index of their group.
     pub fn update(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) -> Vec<(usize, Order)> {
         let finished = self.work_through_orders();
+        self.keep_stations();
         self.plan_one_route(seabed);
         self.move_ships(dt, seabed, sea);
         finished
@@ -292,6 +340,8 @@ impl Fleet {
             Order::Attack { contact } => self.groups[group].attack = Some(contact),
             Order::CeaseFire => self.groups[group].attack = None,
             Order::Radar { mode } => self.groups[group].radar = mode,
+            Order::Escort { .. } => {} // see `keep_stations`
+            Order::ChaffScreen => self.groups[group].screen = true,
         }
     }
 
@@ -302,8 +352,69 @@ impl Fleet {
                 ships.all(|ship| ship.is_idle() || ship.top_speed() < CRIPPLED)
             }
             Order::Attack { .. } => self.groups[group].attack.is_none(),
-            Order::SetSpeed { .. } | Order::CeaseFire | Order::Radar { .. } => order.is_instant(),
+            Order::SetSpeed { .. }
+            | Order::CeaseFire
+            | Order::Radar { .. }
+            | Order::ChaffScreen => order.is_instant(),
+            Order::Escort { group: other } => !self.can_escort(group, *other),
             Order::Stop => ships.all(|ship| ship.speed < 0.1),
+        }
+    }
+
+    pub fn can_escort(&self, group: usize, other: usize) -> bool {
+        let side = |group: usize| self.groups.get(group).map(|group| group.side);
+        group != other && side(group) == side(other) && self.center(other).is_some()
+    }
+
+    /// How the ships of a group move on average: where to, and the direction.
+    fn course(&self, group: usize) -> (Vec2, Vec2) {
+        let ships = self.groups[group].members.iter().map(|&i| &self.ships[i]);
+        let (mut velocity, mut forward) = (Vec2::ZERO, Vec2::ZERO);
+        let count = self.groups[group].members.len().max(1) as f32;
+        for ship in ships {
+            velocity += ship.forward() * ship.speed / count;
+            forward += ship.forward();
+        }
+        (velocity, forward.normalize_or(Vec2::NEG_Y))
+    }
+
+    /// Send escorts to their places around the group they protect: spread
+    /// evenly, and more of them ahead than behind.
+    fn keep_stations(&mut self) {
+        for group in 0..self.groups.len() {
+            let Some(other) = self.groups[group].escorting() else {
+                continue;
+            };
+            let Some(center) = self.center(other).filter(|_| self.can_escort(group, other)) else {
+                continue;
+            };
+            let (velocity, forward) = self.course(other);
+            let members = self.groups[group].members.clone();
+            // Several groups can escort the same one.
+            let escorts: Vec<usize> = (0..self.groups.len())
+                .filter(|&g| self.groups[g].escorting() == Some(other))
+                .flat_map(|g| self.groups[g].members.iter().copied())
+                .collect();
+            for ship in members {
+                let place = escorts.iter().position(|&e| e == ship).unwrap_or(0);
+                let share = (place as f32 + 0.5) / escorts.len() as f32 - 0.5;
+                let angle = share * TAU * 0.8;
+                let station = center + Vec2::from_angle(angle).rotate(forward) * ESCORT_DISTANCE;
+                let goal = station + velocity * ESCORT_LEAD;
+                let state = &mut self.ships[ship];
+                let gap = station - state.position;
+                state.ordered_speed = if velocity.length() < 1.0 {
+                    state.hull.max_speed
+                } else {
+                    let wanted = velocity.length() + gap.dot(forward) / CATCH_UP;
+                    wanted.clamp(velocity.length() * 0.4, state.hull.max_speed)
+                };
+                let going_to = state.route().last().copied().or(state.wants_route());
+                let off = going_to.unwrap_or(state.position).distance(goal);
+                if off > ESCORT_SLACK {
+                    state.sail_to(goal);
+                }
+            }
         }
     }
 
@@ -369,7 +480,7 @@ impl Fleet {
     }
 
     fn move_ships(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) {
-        for group in &self.groups {
+        for group in self.groups.iter().filter(|g| g.escorting().is_none()) {
             let members = group.members.iter();
             let speed = members
                 .map(|&i| self.ships[i].top_speed())
@@ -555,6 +666,7 @@ mod tests {
             max_speed: 15.0,
             turning_radius: 250.0,
             displacement: 8000.0,
+            class: ShipClass::Warship,
         };
         let ships = positions
             .iter()
@@ -643,6 +755,7 @@ mod tests {
             ship: "a".into(),
             position: [0.0, 0.0],
             heading: 0.0,
+            loadout: None,
             group: Some(group.into()),
         };
         let mut level = Level::default();
@@ -664,6 +777,45 @@ mod tests {
         fleet.set_groups(&level);
         assert_eq!(fleet.groups[0].name, "Group 2");
         assert!(fleet.ships[0].is_idle() && fleet.group_of(1) == Some(0));
+    }
+
+    #[test]
+    fn escorts_stay_with_their_convoy() {
+        let mut fleet = fleet(&[
+            [0.0, 0.0],
+            [600.0, 0.0],
+            [-5000.0, 3000.0],
+            [-5000.0, 4000.0],
+        ]);
+        fleet.groups = vec![
+            Group::new("Convoy".into(), 14.0, vec![0, 1]),
+            Group::new("Escort".into(), 20.0, vec![2, 3]),
+        ];
+        let mut seabed = Seabed::default();
+        fleet.give(0, "move 15 km east".parse().unwrap(), When::Now);
+        fleet.give(1, "escort group 1".parse().unwrap(), When::Now);
+        for step in 0..24_000 {
+            fleet.update(0.1, &mut seabed, &CALM);
+            for (i, a) in fleet.ships.iter().enumerate() {
+                for b in &fleet.ships[i + 1..] {
+                    assert!(gap(a, &a.track(), b, &b.track()) > 0.0);
+                }
+            }
+            if step > 9000 {
+                for escort in [2, 3] {
+                    let center = fleet.center(0).unwrap();
+                    let away = fleet.ships[escort].position.distance(center);
+                    assert!((1200.0..3600.0).contains(&away), "{away} after {step}");
+                }
+            }
+        }
+        assert!(fleet.ships[0].is_idle());
+
+        // The order follows its group when others are removed.
+        fleet.groups[1].renumber(|old| (old == 0).then_some(4));
+        assert_eq!(fleet.groups[1].escorting(), Some(4));
+        fleet.groups[1].renumber(|_| None);
+        assert_eq!(fleet.groups[1].escorting(), None);
     }
 
     #[test]

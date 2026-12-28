@@ -1,0 +1,196 @@
+{
+  "name": "Escort: replenishment",
+  "sea_state": 2,
+  "weather": {
+    "cloud_coverage": 0.3,
+    "cloud_base": 1500,
+    "visibility_km": 35,
+    "sun_heading": 250,
+    "sun_elevation": 35
+  },
+  "ships": [
+    {
+      "ship": "supply",
+      "position": [
+        -600,
+        0
+      ],
+      "heading": 0,
+      "group": "Supply group"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        600,
+        0
+      ],
+      "heading": 0,
+      "group": "Supply group"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        0,
+        -5000
+      ],
+      "heading": 0,
+      "group": "Guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        3500,
+        3500
+      ],
+      "heading": 120,
+      "group": "Guard",
+      "loadout": "Air defence"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -3500,
+        3500
+      ],
+      "heading": 240,
+      "group": "Guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9000,
+        -9000
+      ],
+      "heading": 45,
+      "group": "Picket"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        35000,
+        -33000
+      ],
+      "heading": 225,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        36000,
+        -33800
+      ],
+      "heading": 225,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        45000,
+        15000
+      ],
+      "heading": 250,
+      "group": "Red two",
+      "loadout": "Strike"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        45500,
+        16000
+      ],
+      "heading": 250,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        46000,
+        17000
+      ],
+      "heading": 250,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Supply group",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 12,
+      "orders": []
+    },
+    {
+      "name": "Guard",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Picket",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Two supply ships are transferring fuel and ammunition and have to stay in the area for an hour. An enemy force has set out to stop them. You know where it is heading, so choose where to meet it.",
+    "zones": [
+      {
+        "name": "Anchorage",
+        "position": [
+          0,
+          0
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "hold",
+          "zone": "Anchorage",
+          "minutes": 60,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 240
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 40,
+      "enemy_points": 50
+    },
+    "intel": "good"
+  },
+  "land": []
+}
