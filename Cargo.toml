@@ -1,0 +1,16 @@
+[package]
+name = "s3dl5"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = "0.34"
+gltf = "1.4.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+pollster = "0.4"
+tobj = "4"
+ufbx = "0.11.8"
+wgpu = "30"
+winit = "0.30"
