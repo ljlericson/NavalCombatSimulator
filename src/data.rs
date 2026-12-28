@@ -190,9 +190,11 @@ pub struct TerrainDef {
     /// Heights of black and of white. The sea is at 0.
     pub min_height: f32,
     pub max_height: f32,
-    /// Where on Earth the centre is.
-    pub latitude: f64,
-    pub longitude: f64,
+    /// Where on Earth the centre is, if it is a real place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latitude: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub longitude: Option<f64>,
     /// Credit that must be shown when this data is distributed.
     pub attribution: String,
 }
@@ -562,6 +564,13 @@ impl Catalog {
             arsenal,
         };
         (catalog, problems)
+    }
+
+    /// Look for terrain that was added since. Returns what is wrong with it.
+    pub fn reload_terrains(&mut self) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.terrains = read_folders(TERRAIN_DIR, "terrain.json", &mut problems);
+        problems
     }
 
     pub fn ship_model_path(&self, id: &str) -> Option<PathBuf> {

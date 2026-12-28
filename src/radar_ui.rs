@@ -101,8 +101,14 @@ impl RadarScope {
             self.land_is_current = true;
         }
         let corner = context.content_rect().left_bottom();
+        // Next to the level editor while a level is being built.
+        let (id, left) = match scene.reveal {
+            true => ("radar in editor", 384.0),
+            false => ("radar", 12.0),
+        };
         egui::Window::new("Radar")
-            .default_pos(corner + Size::new(12.0, -12.0))
+            .id(egui::Id::unique(id))
+            .default_pos(corner + Size::new(left, -12.0))
             .pivot(Align2::LEFT_BOTTOM)
             .resizable(false)
             .auto_sized()

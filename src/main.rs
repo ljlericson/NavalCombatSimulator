@@ -13,10 +13,13 @@ mod events;
 mod fleet;
 mod gpu;
 mod gui;
+mod home_ui;
 mod import;
+mod import_ui;
 mod land;
 mod loaders;
 mod model;
+mod music;
 mod navigation;
 mod orders;
 mod outline;
@@ -43,9 +46,8 @@ use std::path::PathBuf;
 
 use winit::event_loop::EventLoop;
 
-const FIRST_LEVEL: &str = "levels/wellington.json";
-
-/// Either play a level, or import terrain and quit.
+/// Shows the home screen, or plays the level that was asked for. Can also import
+/// terrain and quit.
 fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some((command, rest)) = arguments.split_first()
@@ -53,10 +55,10 @@ fn main() -> anyhow::Result<()> {
     {
         return import::run(rest);
     }
-    let level = arguments.first().map_or(FIRST_LEVEL, String::as_str);
+    let level = arguments.first().map(PathBuf::from);
 
     let event_loop = EventLoop::new()?;
-    let mut app = app::App::new(PathBuf::from(level));
+    let mut app = app::App::new(level);
     event_loop.run_app(&mut app)?;
     app.result()
 }

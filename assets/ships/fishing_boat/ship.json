@@ -1,14 +1,14 @@
 {
   "name": "Fishing boat",
   "model": "../../models/fishing_boat/scene.gltf",
-  "model_heading": 0,
+  "model_heading": 180,
   "model_offset": [
     0,
-    0,
-    -2.1
+    -1.25,
+    -0.6
   ],
-  "scale": 1.5,
-  "draught": 1.5,
+  "scale": 1,
+  "draught": 1.25,
   "length": 14,
   "beam": 5.4,
   "max_speed": 24,

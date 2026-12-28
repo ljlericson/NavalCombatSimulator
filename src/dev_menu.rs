@@ -11,6 +11,7 @@ use crate::data::{
     self, Catalog, GroupRole, LandPlacement, Level, ShipClass, ShipPlacement, Side, level_names,
     level_path, limits, slug,
 };
+use crate::import_ui::ImportUi;
 use crate::orders::RadarMode;
 use crate::scene::Scene;
 use crate::settings::Graphics;
@@ -21,7 +22,16 @@ pub const VISIT_DISTANCE: f32 = 320.0;
 
 pub struct DevMenu {
     pub visible: bool,
+    /// Building a level, with everything in view, instead of playing it.
+    pub editing: bool,
     pub level: Level,
+    /// The level as it is in its file.
+    saved: Level,
+    /// The level that is being tried out has changes that aren't in its file.
+    is_draft: bool,
+    import: ImportUi,
+    /// Terrain was added that the catalog doesn't know yet.
+    has_new_terrain: bool,
     /// The level as it was made, while one with picked ships is being played.
     designed: Option<Level>,
     pub graphics: Graphics,
@@ -75,7 +85,12 @@ impl DevMenu {
     pub fn new(level: Level, file: Option<String>, data_problems: Vec<String>) -> Self {
         Self {
             visible: true,
+            editing: false,
+            saved: level.clone(),
+            is_draft: false,
             level,
+            import: ImportUi::new(),
+            has_new_terrain: false,
             designed: None,
             graphics: Graphics::load(),
             file,
@@ -85,6 +100,34 @@ impl DevMenu {
             problems: Vec::new(),
             data_problems,
         }
+    }
+
+    /// Go on with another level.
+    pub fn open_level(&mut self, level: Level, file: Option<String>, editing: bool) {
+        self.saved = level.clone();
+        self.is_draft = false;
+        self.level = level;
+        self.designed = None;
+        self.file = file;
+        self.files = level_names();
+        self.status = None;
+        self.confirm_replace = None;
+        self.editing = editing;
+        self.import.open = false;
+    }
+
+    /// Would leaving lose anything that was made in the editor?
+    pub fn is_unsaved(&self) -> bool {
+        if self.editing {
+            self.level != self.saved
+        } else {
+            self.is_draft
+        }
+    }
+
+    /// Does the catalog have to be brought up to date before the next rebuild?
+    pub fn take_new_terrain(&mut self) -> bool {
+        std::mem::take(&mut self.has_new_terrain)
     }
 
     /// Play a level that was made from the current one, which is kept.
@@ -127,7 +170,7 @@ impl DevMenu {
             .default_height(760.0)
             .vscroll(true)
             .show(context, |ui| {
-                opened = self.file_section(ui);
+                opened = self.file_section(ui, scene);
                 self.messages(ui);
                 restart = time_controls(ui, scene);
                 ui.separator();
@@ -153,11 +196,14 @@ impl DevMenu {
                     .default_open(true)
                     .show(ui, |ui| self.camera_section(ui, scene));
                 egui::CollapsingHeader::new("Graphics and sound")
-                    .show(ui, |ui| self.graphics_section(ui));
+                    .show(ui, |ui| self.graphics.show(ui));
                 ui.separator();
                 let rate = 1.0 / frame_seconds.max(0.0001);
                 ui.weak(format!("{rate:.0} frames per second. F1 hides this menu."));
             });
+        if let Some(terrain) = self.import.show(context) {
+            self.add_land(terrain, catalog, scene);
+        }
         if opened {
             Change::Opened
         } else if restart {
@@ -168,18 +214,31 @@ impl DevMenu {
     }
 
     /// Returns true if another level was opened.
-    fn file_section(&mut self, ui: &mut Ui) -> bool {
+    fn file_section(&mut self, ui: &mut Ui, scene: &mut Scene) -> bool {
         let mut opened = false;
+        let (label, hint) = if self.editing {
+            (
+                "Play this level",
+                "Try it as a player would, from the briefing on",
+            )
+        } else {
+            ("Edit this level", "Stop the clock and show everything")
+        };
+        if ui.button(label).on_hover_text(hint).clicked() {
+            self.is_draft = self.is_unsaved();
+            self.editing = !self.editing;
+            scene.reveal = self.editing;
+            self.restore();
+            opened = true;
+        }
         ui.horizontal(|ui| {
             ui.label("Name");
             ui.text_edit_singleline(&mut self.level.name);
         });
         ui.horizontal(|ui| {
             if ui.button("New").clicked() {
-                self.level = Level::default();
-                self.designed = None;
-                self.file = None;
-                self.status = None;
+                self.open_level(Level::default(), None, true);
+                scene.reveal = true;
                 opened = true;
             }
             let mut choice = None;
@@ -217,10 +276,7 @@ impl DevMenu {
     fn open(&mut self, name: &str) -> bool {
         match Level::load(&level_path(name)) {
             Ok(level) => {
-                self.level = level;
-                self.designed = None;
-                self.file = Some(name.to_string());
-                self.status = None;
+                self.open_level(level, Some(name.to_string()), self.editing);
                 true
             }
             Err(e) => {
@@ -246,6 +302,8 @@ impl DevMenu {
             Ok(()) => {
                 self.file = Some(name);
                 self.files = level_names();
+                self.saved = self.level.clone();
+                self.is_draft = false;
                 (true, format!("Saved {}", path.display()))
             }
             Err(e) => (false, format!("{e:#}")),
@@ -615,39 +673,48 @@ impl DevMenu {
         }
         let room = self.level.land.len() < limits::LANDS;
         if let (Some(terrain), Some(biome)) =
-            (catalog.terrains.keys().next(), catalog.biomes.keys().next())
+            (catalog.terrains.keys().next(), self.usual_biome(catalog))
         {
             let add = ui.add_enabled(room, egui::Button::new("Add land in view"));
             if add.clicked() {
                 self.level.land.push(LandPlacement {
                     terrain: terrain.clone(),
                     position: rounded(scene.camera.sea_in_view()),
-                    biome: biome.clone(),
+                    biome,
                 });
             }
-        } else {
-            ui.weak("Import some first: cargo run -- import-terrain");
+        }
+        if ui
+            .button("Import a height map...")
+            .on_hover_text("Makes land from a picture")
+            .clicked()
+        {
+            self.import.open = true;
         }
     }
 
-    fn graphics_section(&mut self, ui: &mut Ui) {
-        let graphics = &mut self.graphics;
-        ui.add(
-            Slider::new(&mut graphics.tree_distance, Graphics::TREE_DISTANCE)
-                .suffix(" m")
-                .fixed_decimals(0)
-                .text("Tree distance"),
-        );
-        ui.add(
-            Slider::new(&mut graphics.terrain_detail, Graphics::TERRAIN_DETAIL)
-                .text("Terrain detail"),
-        );
-        ui.add(Slider::new(&mut graphics.cloud_steps, Graphics::CLOUD_STEPS).text("Cloud quality"));
-        ui.checkbox(&mut graphics.vsync, "V-Sync");
-        ui.add(Slider::new(&mut graphics.volume, 0.0..=1.0).text("Alarm volume"));
-        if ui.button("Reset these").clicked() {
-            *graphics = Graphics::default();
-        }
+    /// For new land: like the land that is there already, or a mild climate.
+    fn usual_biome(&self, catalog: &Catalog) -> Option<String> {
+        let here = self.level.land.last().map(|land| &land.biome);
+        let mild = catalog.biomes.keys().find(|id| *id == "temperate");
+        here.or(mild).or(catalog.biomes.keys().next()).cloned()
+    }
+
+    /// Put terrain that was just imported where the camera is looking.
+    fn add_land(&mut self, terrain: String, catalog: &Catalog, scene: &Scene) {
+        self.has_new_terrain = true;
+        let biome = self.usual_biome(catalog);
+        let (true, Some(biome)) = (self.level.land.len() < limits::LANDS, biome) else {
+            let text = format!("Imported {terrain}, but there is no room for more land here");
+            self.status = Some((true, text));
+            return;
+        };
+        self.status = Some((true, format!("Imported {terrain}. It is in view now.")));
+        self.level.land.push(LandPlacement {
+            terrain,
+            position: rounded(scene.camera.sea_in_view()),
+            biome,
+        });
     }
 
     fn camera_section(&mut self, ui: &mut Ui, scene: &mut Scene) {

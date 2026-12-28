@@ -8,7 +8,8 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use crate::camera::Camera;
 use crate::combat::Battle;
 use crate::combat::scenario::BattleDef;
-use crate::data::{Catalog, GroupRole, Level, Side};
+use crate::combat::sensors::{Contact, Standing};
+use crate::data::{Catalog, GroupRole, Level, ShipClass, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
 use crate::fleet::Fleet;
@@ -202,6 +203,19 @@ impl Scene {
         self.fleet.groups.iter().any(|g| g.side == Side::Neutral)
     }
 
+    /// Is this an enemy, as far as the player can know?
+    pub fn is_enemy(&self, contact: &Contact) -> bool {
+        match contact.standing {
+            Standing::Hostile => true,
+            Standing::Harmless => false,
+            Standing::Unknown => {
+                let is_naval =
+                    matches!(contact.class, Some(ShipClass::Warship | ShipClass::Supply));
+                is_naval || !self.has_bystanders()
+            }
+        }
+    }
+
     /// Can the player give orders to this group?
     pub fn may_command(&self, group: usize) -> bool {
         let group = self.fleet.groups.get(group);
@@ -222,16 +236,18 @@ impl Scene {
             })
     }
 
-    /// Keep the camera with the player's ships. `before` is the closest ship
-    /// and where it was before it moved.
-    fn hold_camera(&mut self, before: Option<(usize, Vec2)>) {
-        let Some((ship, from)) = before else {
+    /// Keep the camera near the player's ships. It stays where it is until the
+    /// closest one is too far away, and is then pulled along.
+    fn hold_camera(&mut self) {
+        if !self.has_fog() {
+            return;
+        }
+        let Some(ship) = self.anchor() else {
             return;
         };
         let place = self.fleet.ships[ship].position;
         let camera = &mut self.camera.position;
-        let moved = place - from;
-        let at = Vec2::new(camera.x, camera.z) + moved;
+        let at = Vec2::new(camera.x, camera.z);
         let at = place + (at - place).clamp_length_max(TETHER);
         *camera = Vec3::new(at.x, camera.y.clamp(-20.0, HIGHEST), at.y);
     }
@@ -324,12 +340,10 @@ impl Scene {
 
     pub fn update(&mut self, elapsed: Duration) {
         self.camera.update(elapsed);
-        let anchor = self.has_fog().then(|| self.anchor()).flatten();
-        let anchor = anchor.map(|ship| (ship, self.fleet.ships[ship].position));
         if !self.paused {
             self.advance(elapsed);
         }
-        self.hold_camera(anchor);
+        self.hold_camera();
     }
 
     fn advance(&mut self, elapsed: Duration) {
@@ -469,6 +483,32 @@ mod tests {
             scene.take_events(),
             [GameEvent::OrderFinished { group: 0, order }]
         );
+    }
+
+    #[test]
+    fn the_camera_stays_put_until_the_ships_are_too_far_away() {
+        let mut scene = Scene::new();
+        let contents = Contents {
+            ships: vec![ship(&scene), ship(&scene)],
+            ..Contents::default()
+        };
+        scene.load(Environment::new(&Level::default(), 0.0), contents);
+        for (index, side) in [Side::Ally, Side::Enemy].into_iter().enumerate() {
+            let mut group = crate::fleet::Group::new(format!("{side:?}"), 20.0, vec![index]);
+            group.side = side;
+            scene.fleet.groups.push(group);
+        }
+        let start = Vec3::new(300.0, 50.0, 0.0);
+        scene.camera.position = start;
+        let mut sail_to = |x: f32| {
+            scene.fleet.ships[0].position = Vec2::new(x, 0.0);
+            scene.update(Duration::ZERO);
+            scene.camera.position
+        };
+        assert_eq!(sail_to(-1000.0), start);
+        let pulled = sail_to(-2000.0);
+        assert!((pulled.x - (TETHER - 2000.0)).abs() < 1.0, "{pulled}");
+        assert_eq!(sail_to(-1900.0), pulled);
     }
 
     #[test]

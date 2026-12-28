@@ -7,6 +7,8 @@ to fire.
 
 ![A destroyer cutting through the waves](docs/sailing.jpg)
 
+![The home screen](docs/home.jpg)
+
 ## Features
 
 - **You are the commander.** Give orders to naval groups with the
@@ -30,6 +32,8 @@ to fire.
 - **Water that reacts.** Waves move the ships, hulls push the water aside and leave a
   wake, and explosions throw it up and send out rings.
 - **Real terrain** from elevation data, and volumetric clouds.
+- **Music that follows the battle.** It is calm while nothing is going on, tense once
+  enemies are found, and hectic while missiles are in the air.
 - **A level editor** inside the game, with these game modes: fleet action, assault,
   defence, breakout, strait control, shipping lane, and three kinds of escort: bring a convoy through,
   protect ships while they unload, or raid the enemy's convoy.
@@ -54,8 +58,11 @@ Vulkan, Metal or DirectX 12. So far it has only been tested on Linux.
 ```sh
 git clone https://github.com/ljlericson/NavalCombatSimulator.git
 cd NavalCombatSimulator
-cargo run --release -- levels/fleet_action.json
+cargo run --release
 ```
+
+The home screen lists every level in `levels/`, and has the level editor and the
+settings. `cargo run --release -- levels/fleet_action.json` skips it.
 
 | Level | |
 |---|---|
@@ -68,8 +75,6 @@ cargo run --release -- levels/fleet_action.json
 | `levels/escort_raid.json` | Stop an enemy convoy. |
 | `levels/wellington_exercise.json` | No enemy, just sailing. |
 
-Without a level, it opens the Wellington scene in the editor.
-
 ## Controls
 
 | | |
@@ -79,7 +84,7 @@ Without a level, it opens the Wellington scene in the editor.
 | Click | Select a ship, group or contact |
 | Shift + click | Select more ships, or add several destinations in a row |
 | Double click | Select a ship's whole group |
-| Esc | Cancel or deselect; quits if there is nothing to cancel |
+| Esc | Cancel or deselect; if there is nothing to cancel, the pause menu |
 | F1 | Level editor |
 
 ## Making your own
@@ -89,9 +94,14 @@ Everything is JSON, and mistakes are reported in the editor.
 - `assets/weapons.json`: missiles, guns, launchers and their performance
 - `assets/ships/<name>/ship.json`: a glTF model, its size, radar, weapons and loadouts
 - `levels/`: levels, easiest to make in the editor
+- `assets/audio/background1.mp3`: the music, which isn't included yet; without it the
+  game only has alarms. `background1.json` next to it has the seconds at which the
+  calm, tense and hectic parts start: `{ "low": 0, "medium": 502, "high": 1046 }`
+- `assets/logo.png`: the logo on the home screen, a placeholder for now
 
-Land anywhere on Earth can be downloaded by its latitude, longitude and size in
-kilometres:
+To make land from a greyscale picture, press **Import a height map...** under Land in
+the level editor. Land anywhere on Earth can also be downloaded by its latitude,
+longitude and size in kilometres:
 
 ```sh
 cargo run --release -- import-terrain "Gibraltar" 36.0 -5.5 40
@@ -113,11 +123,9 @@ Run the tests with `cargo test`.
 - Supply ship model: ["Container Ship"](https://sketchfab.com/3d-models/container-ship-aaa41cca946b4a08bc08cf692b7757be)
   by [RM02](https://sketchfab.com/RM02), licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
-- Fishing boat model: ["Fishing Boat VI"](https://sketchfab.com/3d-models/fishing-boat-vi-f9d0f1a971904da28488063f4e598586)
+- Fishing boat models: ["Fishing Vessel 02"](https://sketchfab.com/3d-models/fishing-vessel-02-8c5a6016f8b34279aceb465f7204c643)
+  and ["Fishing Boat VI"](https://sketchfab.com/3d-models/fishing-boat-vi-f9d0f1a971904da28488063f4e598586)
   by [gogiart](https://sketchfab.com/agt14032013), licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
-- Fishing boat model: ["Fishing Boat"](https://sketchfab.com/3d-models/fishing-boat-a3f138089e164200b34bfb1bebb978c2)
-  by [CharlieCatling](https://sketchfab.com/charliecatling), under the
-  [Sketchfab Standard licence](https://sketchfab.com/licenses)
 - Terrain: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) by
   Mapzen and Tilezen; see the [full credits](assets/terrain/ATTRIBUTION.md)

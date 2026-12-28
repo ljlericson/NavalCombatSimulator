@@ -48,6 +48,8 @@ pub enum Decision {
     Deploy(Box<Level>),
     /// Start from the beginning.
     Again,
+    /// Leave the level.
+    Home,
 }
 
 impl BattleUi {
@@ -70,6 +72,12 @@ impl BattleUi {
         }
         scene.paused = self.planning.is_some();
         scene.time_scale = 1.0;
+    }
+
+    /// Skip the briefing, because the level is being built. The clock stands still.
+    pub fn edit(&mut self, scene: &mut Scene) {
+        self.planning = None;
+        scene.paused = true;
     }
 
     /// The picked ships are in place.
@@ -109,6 +117,7 @@ impl BattleUi {
         command: &mut Command,
     ) -> Decision {
         if !scene.fleet.has_enemies() {
+            status_bar(context, scene);
             return Decision::None;
         }
         // The level may have been edited behind the window.
@@ -137,10 +146,10 @@ impl BattleUi {
             let bottom = show_warning(context, bottom + 8.0, scene);
             self.show_requests(context, bottom + 8.0, scene, command);
         }
-        if self.show_result(context, scene) {
-            return Decision::Again;
+        match self.show_result(context, scene) {
+            Decision::None => Decision::Edited(Change::between(&before, level)),
+            decision => decision,
         }
-        Decision::Edited(Change::between(&before, level))
     }
 
     /// Everything that the ships want permission for.
@@ -310,12 +319,12 @@ impl BattleUi {
         });
     }
 
-    /// Returns true if the player wants to play again.
-    fn show_result(&mut self, context: &egui::Context, scene: &Scene) -> bool {
+    /// How the battle ended, and what the player wants to do next.
+    fn show_result(&mut self, context: &egui::Context, scene: &Scene) -> Decision {
         let Some(winner) = self.result else {
-            return false;
+            return Decision::None;
         };
-        let mut again = false;
+        let mut decision = Decision::None;
         let title = match winner {
             Side::Ally => "Victory",
             Side::Enemy | Side::Neutral => "Defeat",
@@ -344,10 +353,15 @@ impl BattleUi {
                     if ui.button("Keep watching").clicked() {
                         self.result = None;
                     }
-                    again = ui.button("Play again").clicked();
+                    if ui.button("Play again").clicked() {
+                        decision = Decision::Again;
+                    }
+                    if ui.button("Home screen").clicked() {
+                        decision = Decision::Home;
+                    }
                 });
             });
-        again
+        decision
     }
 }
 
@@ -368,11 +382,13 @@ fn status_bar(context: &egui::Context, scene: &mut Scene) -> f32 {
                             scene.paused = false;
                         }
                     }
-                    ui.checkbox(&mut scene.pause_on_alert, "Pause on attack")
-                        .on_hover_text(
-                            "Stops the clock when missiles come in. Otherwise it only \
-                             slows down to normal speed.",
-                        );
+                    if scene.fleet.has_enemies() {
+                        ui.checkbox(&mut scene.pause_on_alert, "Pause on attack")
+                            .on_hover_text(
+                                "Stops the clock when missiles come in. Otherwise it only \
+                                 slows down to normal speed.",
+                            );
+                    }
                 });
                 show_goals(ui, &scene.battle.scenario);
             });
@@ -515,11 +531,9 @@ fn kind(contact: &Contact) -> &'static str {
 
 /// Red for enemies, green for those who have nothing to do with it.
 pub fn contact_color(contact: &Contact, scene: &Scene) -> Color32 {
-    match (contact.standing, contact.class) {
-        (Standing::Hostile, _) => ENEMY_COLOR,
-        (Standing::Harmless, _) => HARMLESS_COLOR,
-        _ if !scene.has_bystanders() => ENEMY_COLOR,
-        (_, Some(ShipClass::Warship | ShipClass::Supply)) => ENEMY_COLOR,
+    match contact.standing {
+        _ if scene.is_enemy(contact) => ENEMY_COLOR,
+        Standing::Harmless => HARMLESS_COLOR,
         _ => UNKNOWN_COLOR,
     }
 }

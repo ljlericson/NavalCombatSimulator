@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use glam::Vec2;
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
@@ -17,11 +18,12 @@ use winit::{
 use crate::assets::Assets;
 use crate::combat_ui::{BattleUi, Decision};
 use crate::command::Command;
-use crate::data::{Catalog, Level, Side};
+use crate::data::{Catalog, Level, Side, level_path};
 use crate::dev_menu::{Change, DevMenu, VISIT_DISTANCE};
 use crate::environment::Environment;
 use crate::events::GameEvent;
-use crate::gui::Gui;
+use crate::gui::{Gui, GuiFrame};
+use crate::home_ui::{Action, HomeUi, PauseMenu, backdrop};
 use crate::renderer::Renderer;
 use crate::scene::Scene;
 use crate::sound::Sound;
@@ -37,6 +39,10 @@ struct State {
     command: Command,
     battle: BattleUi,
     sound: Sound,
+    home: HomeUi,
+    pause: PauseMenu,
+    /// The window should close.
+    quit: bool,
     /// True while the right mouse button is held.
     looking: bool,
     last_frame: Instant,
@@ -45,13 +51,14 @@ struct State {
 }
 
 impl State {
-    fn new(window: Window, level_path: &Path) -> anyhow::Result<Self> {
+    /// Without a level it starts with the home screen.
+    fn new(window: Window, level_path: Option<&Path>) -> anyhow::Result<Self> {
         let window = Arc::new(window);
-        let level = Level::load(level_path)?;
-        let file = level_path
-            .file_stem()
-            .map(|name| name.to_string_lossy().into_owned());
         let (catalog, problems) = Catalog::load();
+        let level = level_path.map_or_else(|| Ok(backdrop(&catalog)), Level::load)?;
+        let file = level_path
+            .and_then(Path::file_stem)
+            .map(|name| name.to_string_lossy().into_owned());
         for problem in &problems {
             eprintln!("warning: {problem}");
         }
@@ -64,6 +71,9 @@ impl State {
             command: Command::new(),
             battle: BattleUi::new(),
             sound: Sound::new(),
+            home: HomeUi::new(level_path.is_none()),
+            pause: PauseMenu::default(),
+            quit: false,
             looking: false,
             last_frame: Instant::now(),
             frame_seconds: 0.0,
@@ -73,7 +83,47 @@ impl State {
         Ok(state)
     }
 
+    /// Leave the home screen, or go back to it.
+    fn act(&mut self, action: Action) {
+        let (file, editing) = match action {
+            Action::Play(file) => (Some(file), false),
+            Action::Edit(file) => (file, true),
+            Action::Home => {
+                self.pause = PauseMenu::default();
+                self.home.enter();
+                let level = backdrop(&self.assets.catalog);
+                self.menu.open_level(level, None, false);
+                self.rebuild_scene(Change::Opened);
+                return;
+            }
+            Action::Quit => {
+                self.quit = true;
+                return;
+            }
+        };
+        let level = match &file {
+            Some(name) => Level::load(&level_path(name)),
+            None => Ok(Level::default()),
+        };
+        match level {
+            Ok(level) => {
+                self.home.open = false;
+                self.scene.reveal = editing;
+                self.menu.open_level(level, file, editing);
+                self.rebuild_scene(Change::Opened);
+                // The editor is there if it was asked for, and F1 brings it up.
+                self.menu.visible = editing;
+            }
+            Err(e) => self.home.fail(format!("{e:#}")),
+        }
+    }
+
     fn rebuild_scene(&mut self, change: Change) {
+        if self.menu.take_new_terrain() {
+            for problem in self.assets.catalog.reload_terrains() {
+                eprintln!("warning: {problem}");
+            }
+        }
         let level = &self.menu.level;
         if change == Change::Live {
             self.scene.environment = Environment::new(level, self.scene.environment.time);
@@ -92,11 +142,16 @@ impl State {
                 .open(level, &self.assets.catalog, &mut self.scene);
             // Start a battle with a clear view; F1 brings the editor back.
             self.menu.visible = !self.scene.fleet.has_enemies();
+            let editing = self.menu.editing;
+            if editing {
+                self.battle.edit(&mut self.scene);
+                self.menu.visible = true;
+            }
             let first = (0..level.groups.len()).find(|&group| {
                 level.groups[group].side == Side::Ally && self.scene.fleet.center(group).is_some()
             });
             let first = first.filter(|_| self.scene.fleet.has_enemies());
-            if let Some(group) = first {
+            if let Some(group) = first.filter(|_| !editing) {
                 self.command.select_group(group);
             }
             let center = first.and_then(|group| self.scene.fleet.center(group));
@@ -106,6 +161,8 @@ impl State {
                 self.scene.camera.visit(center, VISIT_DISTANCE * 4.0);
             } else if let Some(ship) = level.ships.first() {
                 self.scene.camera.visit(ship.position.into(), 400.0);
+            } else {
+                self.scene.camera.visit(Vec2::ZERO, VISIT_DISTANCE * 4.0);
             }
         }
         self.menu.set_problems(problems);
@@ -151,7 +208,34 @@ impl State {
         self.frame_seconds += (elapsed.as_secs_f32() - self.frame_seconds) * 0.05;
 
         self.update(elapsed);
+        let gui = if self.home.open {
+            self.show_home()
+        } else {
+            self.show_game()
+        };
+        self.renderer.set_graphics(&self.menu.graphics);
 
+        // While hidden, wait for the Occluded(false) event instead.
+        let selected = self.command.outlined(&self.scene);
+        if self.renderer.render(&self.scene, &selected, gui) {
+            self.window.request_redraw(); // keep animating
+        }
+    }
+
+    fn show_home(&mut self) -> GuiFrame {
+        let mut action = None;
+        let gui = self.gui.run(&self.window, |context| {
+            let chosen = self.home.show(context, &mut self.menu.graphics);
+            action = chosen.or(action.take());
+        });
+        if let Some(action) = action {
+            self.act(action);
+        }
+        gui
+    }
+
+    fn show_game(&mut self) -> GuiFrame {
+        let mut action = None;
         let mut change = Change::None;
         let mut decision = Decision::None;
         let gui = self.gui.run(&self.window, |context| {
@@ -180,6 +264,12 @@ impl State {
                 &mut self.scene,
                 &mut self.command,
             );
+            let is_unsaved = self.menu.is_unsaved();
+            let settings = &mut self.menu.graphics;
+            let chosen = self
+                .pause
+                .show(context, settings, &mut self.scene, is_unsaved);
+            action = chosen.or(action.take());
             // egui may run this twice; don't lose what happened the first time.
             change = change.max(result).max(commanded);
             match decided {
@@ -199,30 +289,48 @@ impl State {
                 self.menu.restore();
                 self.rebuild_scene(Change::Opened);
             }
+            Decision::Home => action = Some(Action::Home),
             _ if change != Change::None => self.rebuild_scene(change),
             _ => {}
         }
-
-        self.renderer.set_graphics(&self.menu.graphics);
-
-        // While hidden, wait for the Occluded(false) event instead.
-        let selected = self.command.outlined(&self.scene);
-        if self.renderer.render(&self.scene, &selected, gui) {
-            self.window.request_redraw(); // keep animating
+        if let Some(action) = action {
+            self.act(action);
         }
+        gui
+    }
+
+    /// Esc goes one step back. The last one is the pause menu.
+    fn go_back(&mut self) {
+        if self.home.open {
+            self.home.back();
+        } else if self.pause.open {
+            self.pause.back(&mut self.scene);
+        } else if !self.command.cancel() {
+            self.pause.open(&mut self.scene);
+            self.scene.camera.release_keys();
+            self.set_looking(false);
+        }
+    }
+
+    /// Is there a world to move around in, with nothing in front of it?
+    fn is_playing(&self) -> bool {
+        !self.home.open && !self.pause.open
     }
 
     fn update(&mut self, elapsed: Duration) {
         self.scene.update(elapsed);
+        if self.home.open {
+            self.home.move_camera(elapsed, &mut self.scene);
+        }
         self.dispatch_events();
-        let volume = self.menu.graphics.volume;
+        let settings = &self.menu.graphics;
         self.sound
-            .update(elapsed.as_secs_f32(), volume, &self.scene);
+            .update(elapsed.as_secs_f32(), settings, &self.scene);
     }
 
     fn on_key(&mut self, code: KeyCode, pressed: bool, for_menu: bool) {
         // Releases always count, or a key could stay stuck.
-        if for_menu && pressed {
+        if pressed && (for_menu || !self.is_playing()) {
             return;
         }
         if code == KeyCode::F1 && pressed {
@@ -233,13 +341,13 @@ impl State {
 }
 
 pub struct App {
-    level_path: PathBuf,
+    level_path: Option<PathBuf>,
     state: Option<State>,
     error: Option<anyhow::Error>,
 }
 
 impl App {
-    pub fn new(level_path: PathBuf) -> Self {
+    pub fn new(level_path: Option<PathBuf>) -> Self {
         Self {
             level_path,
             state: None,
@@ -262,7 +370,7 @@ impl ApplicationHandler for App {
         let state = event_loop
             .create_window(Window::default_attributes().with_title("Loading..."))
             .map_err(anyhow::Error::from)
-            .and_then(|window| State::new(window, &self.level_path));
+            .and_then(|window| State::new(window, self.level_path.as_deref()));
         match state {
             Ok(state) => {
                 state.window.request_redraw();
@@ -286,13 +394,9 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                if code == KeyCode::Escape
-                    && event.state.is_pressed()
-                    && !for_menu
-                    && !event.repeat
-                    && !state.command.cancel()
+                if code == KeyCode::Escape && event.state.is_pressed() && !for_menu && !event.repeat
                 {
-                    event_loop.exit();
+                    state.go_back();
                 }
                 if !event.repeat {
                     state.on_key(code, event.state.is_pressed(), for_menu);
@@ -302,7 +406,10 @@ impl ApplicationHandler for App {
                 state: button_state,
                 button: MouseButton::Right,
                 ..
-            } => state.set_looking(button_state == ElementState::Pressed && !for_menu),
+            } => {
+                let wanted = button_state == ElementState::Pressed && !for_menu;
+                state.set_looking(wanted && state.is_playing());
+            }
             WindowEvent::Focused(false) => {
                 state.scene.camera.release_keys();
                 state.set_looking(false);
@@ -312,7 +419,12 @@ impl ApplicationHandler for App {
                 state.window.request_redraw();
             }
             WindowEvent::Occluded(false) => state.window.request_redraw(),
-            WindowEvent::RedrawRequested => state.redraw(),
+            WindowEvent::RedrawRequested => {
+                state.redraw();
+                if state.quit {
+                    event_loop.exit();
+                }
+            }
             _ => {}
         }
     }

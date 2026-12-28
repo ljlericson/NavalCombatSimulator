@@ -172,7 +172,10 @@ impl Command {
                 self.tell(format!("{name}: done, {order}"));
             }
             GameEvent::Report { text } => self.tell(text.clone()),
-            GameEvent::SceneLoaded => self.contact = None,
+            GameEvent::SceneLoaded => {
+                self.contact = None;
+                self.messages.clear();
+            }
             _ => {}
         }
     }
