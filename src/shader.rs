@@ -31,11 +31,12 @@ pub struct FrameUniform {
     pub cloud_top: f32,
     pub shadow_center: [f32; 2],
     pub shadow_size: f32,
-    pub water_level: f32,
     pub wave_length: f32,
     pub wave_height: f32,
     pub haze_distance: f32,
-    pub padding: [f32; 3],
+    pub tree_distance: f32,
+    pub cloud_steps: f32,
+    pub padding: [f32; 2],
 }
 
 // WGSL rounds the size of `Frame` up to a multiple of 16.
@@ -67,6 +68,8 @@ pub struct Layouts {
     pub cloud_noise: wgpu::BindGroupLayout,
     /// Group 2 in scene_depth.wgsl: the finished depth buffer.
     pub scene_depth: wgpu::BindGroupLayout,
+    /// Group 2 in land.wgsl: `LandUniform`, heights and surface.
+    pub land: wgpu::BindGroupLayout,
     /// Group 2 in default.wgsl: the colour texture.
     pub material: wgpu::BindGroupLayout,
     /// Group 3 in default.wgsl: `ObjectUniform`, one slot per object in a shared buffer.
@@ -107,6 +110,8 @@ impl Layouts {
         let image = texture(color, TextureViewDimension::D2);
         let volume = texture(color, TextureViewDimension::D3);
         let depth = texture(wgpu::TextureSampleType::Depth, TextureViewDimension::D2);
+        let numbers = wgpu::TextureSampleType::Float { filterable: false };
+        let heights = texture(numbers, TextureViewDimension::D2);
         let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
 
         Self {
@@ -118,6 +123,11 @@ impl Layouts {
                 &[volume, volume, sampler],
             ),
             scene_depth: layout("scene depth", ShaderStages::FRAGMENT, &[depth]),
+            land: layout(
+                "land",
+                ShaderStages::VERTEX_FRAGMENT,
+                &[uniform(false), heights, image, sampler],
+            ),
             material: layout("material", ShaderStages::FRAGMENT, &[image, sampler]),
             object: layout("object", ShaderStages::VERTEX, &[uniform(true)]),
         }
@@ -150,26 +160,44 @@ pub fn model_pipeline(
     layouts: &Layouts,
     target_format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    let source = shader_source!("lighting.wgsl", "default.wgsl");
-    let module = load_module(device, "model", source);
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("model pipeline layout"),
-        bind_group_layouts: &[
+    solid_pipeline(
+        device,
+        "model",
+        shader_source!("lighting.wgsl", "default.wgsl"),
+        &[
             Some(&layouts.frame),
             Some(&layouts.lighting),
             Some(&layouts.material),
             Some(&layouts.object),
         ],
+        &[Some(Vertex::layout())],
+        target_format,
+    )
+}
+
+/// A pipeline for opaque things made of triangles, sorted by the depth buffer.
+pub fn solid_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    target_format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let module = load_module(device, label, source);
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: layouts,
         immediate_size: 0,
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("model pipeline"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[Some(Vertex::layout())],
+            buffers,
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
@@ -178,14 +206,15 @@ pub fn model_pipeline(
             targets: &[Some(target_format.into())],
         }),
         primitive: wgpu::PrimitiveState {
-            // OBJ faces are counter-clockwise, which is wgpu's default front face.
+            // Front faces are counter-clockwise, which is also wgpu's default.
             cull_mode: Some(wgpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(wgpu::DepthStencilState {
             format: Texture::DEPTH_FORMAT,
             depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
+            // Closer means a larger depth: see `Camera::projection`.
+            depth_compare: Some(wgpu::CompareFunction::Greater),
             stencil: Default::default(),
             bias: Default::default(),
         }),

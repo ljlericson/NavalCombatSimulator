@@ -1,26 +1,34 @@
 //! Draws a `Scene` to the window.
 
-use std::{path::Path, sync::Arc};
+use std::{path::Path, rc::Rc, sync::Arc};
 
 use glam::Mat4;
 use winit::window::Window;
 
 use crate::clouds::{Clouds, SHADOW_MAP_SIZE};
+use crate::data::{BiomeDef, LandPlacement};
 use crate::gpu::Gpu;
+use crate::gui::GuiFrame;
+use crate::land::{Land, LandRenderer, Terrain};
 use crate::model::Model;
 use crate::scene::Scene;
+use crate::settings::Graphics;
 use crate::shader::{self, FrameUniform, Layouts, ObjectUniform};
 use crate::sky::Sky;
+use crate::terrain::Heightmap;
 use crate::texture::Texture;
 use crate::water::Water;
 
 pub struct Renderer {
     gpu: Gpu,
+    graphics: Graphics,
     layouts: Layouts,
     model_pipeline: wgpu::RenderPipeline,
     sky: Sky,
     water: Water,
     clouds: Clouds,
+    land: LandRenderer,
+    gui: egui_wgpu::Renderer,
     frame: FrameBinding,
     /// The depth buffer, for shaders that read it.
     scene_depth: wgpu::BindGroup,
@@ -37,9 +45,12 @@ impl Renderer {
             sky: Sky::new(&gpu.device, format, &layouts),
             water: Water::new(&gpu.device, format, &layouts),
             clouds: Clouds::new(&gpu.device, &gpu.queue, format, &layouts),
+            land: LandRenderer::new(&gpu.device, format, &layouts),
+            gui: egui_wgpu::Renderer::new(&gpu.device, format, Default::default()),
             frame: FrameBinding::new(&gpu.device, &layouts.frame),
             scene_depth: scene_depth_binding(&gpu.device, &layouts, &gpu.depth),
             objects: ObjectBinding::new(&gpu.device, &layouts.object, 16),
+            graphics: Graphics::default(),
             layouts,
             gpu,
         })
@@ -54,6 +65,31 @@ impl Renderer {
         )
     }
 
+    pub fn create_terrain(&self, heightmap: Heightmap, biome: &BiomeDef) -> Terrain {
+        Terrain::new(&self.gpu.device, &self.gpu.queue, heightmap, biome)
+    }
+
+    pub fn place_land(&self, terrain: Rc<Terrain>, placement: &LandPlacement) -> Land {
+        Land::new(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &self.layouts.land,
+            terrain,
+            placement,
+        )
+    }
+
+    /// Cheap to call every frame: does nothing unless something changed.
+    pub fn set_graphics(&mut self, graphics: &Graphics) {
+        if self.graphics == *graphics {
+            return;
+        }
+        if self.graphics.vsync != graphics.vsync {
+            self.gpu.set_vsync(graphics.vsync);
+        }
+        self.graphics = graphics.clone();
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.gpu.resize(width, height);
         self.scene_depth = scene_depth_binding(&self.gpu.device, &self.layouts, &self.gpu.depth);
@@ -61,7 +97,23 @@ impl Renderer {
 
     /// Returns false if the window is hidden, so there is no point in drawing
     /// again until it reappears.
-    pub fn render(&mut self, scene: &Scene) -> bool {
+    pub fn render(&mut self, scene: &Scene, mut gui: GuiFrame) -> bool {
+        // Even if this frame can't be drawn, egui won't send these again.
+        for (id, deltas) in &gui.textures.set {
+            for delta in deltas {
+                self.gui
+                    .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
+            }
+        }
+        let visible = self.render_frame(scene, &gui);
+        for id in &gui.textures.free {
+            self.gui.free_texture(id);
+        }
+        gui.textures.clear(); // egui insists on knowing they were handled
+        visible
+    }
+
+    fn render_frame(&mut self, scene: &Scene, gui: &GuiFrame) -> bool {
         let frame = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -76,13 +128,14 @@ impl Renderer {
         };
 
         let view = frame.texture.create_view(&Default::default());
-        self.draw(&view, scene);
+        self.draw(&view, scene, gui);
         self.gpu.queue.present(frame);
         true
     }
 
-    fn draw(&mut self, target: &wgpu::TextureView, scene: &Scene) {
-        self.frame.write(&self.gpu.queue, scene, self.gpu.aspect());
+    fn draw(&mut self, target: &wgpu::TextureView, scene: &Scene, gui: &GuiFrame) {
+        self.frame
+            .write(&self.gpu.queue, scene, self.gpu.aspect(), &self.graphics);
         self.objects.write(
             &self.gpu.device,
             &self.gpu.queue,
@@ -90,15 +143,49 @@ impl Renderer {
             scene.objects().map(|object| object.transform()),
         );
 
+        self.land.prepare(
+            &self.gpu.device,
+            &self.gpu.queue,
+            &scene.lands,
+            scene.camera.position,
+            &scene.camera.view_proj(self.gpu.aspect()),
+            &self.graphics,
+        );
+
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.clouds
             .shadow_pass(&mut encoder, &self.frame.bind_group);
         self.main_pass(&mut encoder, target, scene);
         self.overlay_pass(&mut encoder, target);
+        self.gui_pass(&mut encoder, target, gui);
         self.gpu.queue.submit([encoder.finish()]);
     }
 
-    /// Models and sky.
+    fn gui_pass(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        gui: &GuiFrame,
+    ) {
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.gpu.config.width, self.gpu.config.height],
+            pixels_per_point: gui.pixels_per_point,
+        };
+        // Only paint callbacks return extra commands, and none are used here.
+        self.gui.update_buffers(
+            &self.gpu.device,
+            &self.gpu.queue,
+            encoder,
+            &gui.shapes,
+            &screen,
+        );
+        let mut pass = encoder
+            .begin_render_pass(&overlay_descriptor("gui pass", &[overlay_target(target)]))
+            .forget_lifetime();
+        self.gui.render(&mut pass, &gui.shapes, &screen);
+    }
+
+    /// Models, land and sky.
     fn main_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -119,7 +206,7 @@ impl Renderer {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.gpu.depth.view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -133,29 +220,43 @@ impl Renderer {
             pass.set_bind_group(3, &self.objects.bind_group, &[self.objects.offset(index)]);
             object.model.draw(&mut pass);
         }
+        self.land.draw(&mut pass, &scene.lands);
         self.sky.draw(&mut pass);
     }
 
     /// Water and clouds, blended over the finished main pass.
     fn overlay_pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("overlay pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let targets = [overlay_target(target)];
+        let mut pass = encoder.begin_render_pass(&overlay_descriptor("overlay pass", &targets));
         pass.set_bind_group(0, &self.frame.bind_group, &[]);
         pass.set_bind_group(1, &self.clouds.lighting, &[]);
         pass.set_bind_group(2, &self.scene_depth, &[]);
         self.water.draw(&mut pass);
         self.clouds.draw(&mut pass);
+    }
+}
+
+/// For passes that draw on top of what is already there.
+fn overlay_target(view: &wgpu::TextureView) -> Option<wgpu::RenderPassColorAttachment<'_>> {
+    Some(wgpu::RenderPassColorAttachment {
+        view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Load,
+            store: wgpu::StoreOp::Store,
+        },
+    })
+}
+
+fn overlay_descriptor<'a>(
+    label: &'a str,
+    targets: &'a [Option<wgpu::RenderPassColorAttachment<'a>>],
+) -> wgpu::RenderPassDescriptor<'a> {
+    wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: targets,
+        ..Default::default()
     }
 }
 
@@ -190,9 +291,9 @@ impl FrameBinding {
         Self { buffer, bind_group }
     }
 
-    fn write(&self, queue: &wgpu::Queue, scene: &Scene, aspect: f32) {
+    fn write(&self, queue: &wgpu::Queue, scene: &Scene, aspect: f32, graphics: &Graphics) {
         let environment = &scene.environment;
-        let camera = scene.camera.position();
+        let camera = scene.camera.position;
         let (shadow_center, shadow_size) = environment.shadow_area(camera, SHADOW_MAP_SIZE);
         let uniform = FrameUniform {
             view_proj: scene.camera.view_proj(aspect).to_cols_array_2d(),
@@ -205,11 +306,12 @@ impl FrameBinding {
             cloud_top: environment.clouds.top,
             shadow_center: shadow_center.to_array(),
             shadow_size,
-            water_level: environment.water.level,
             wave_length: environment.water.wave_length,
             wave_height: environment.water.wave_height,
             haze_distance: environment.haze_distance,
-            padding: [0.0; 3],
+            tree_distance: graphics.tree_distance,
+            cloud_steps: graphics.cloud_steps as f32,
+            padding: [0.0; 2],
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
     }

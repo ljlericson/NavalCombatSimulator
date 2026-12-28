@@ -1,0 +1,48 @@
+{
+  "name": "Wellington",
+  "sea_state": 2.2,
+  "weather": {
+    "cloud_coverage": 0.31,
+    "cloud_base": 2050.0,
+    "visibility_km": 38.0,
+    "sun_heading": 60.0,
+    "sun_elevation": 45.0
+  },
+  "camera": {
+    "position": [
+      1200.0,
+      90.0,
+      2100.0
+    ],
+    "heading": 325.0,
+    "pitch": -4.0
+  },
+  "ships": [
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1112.0,
+        1416.0
+      ],
+      "heading": 0.0
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1045.0,
+        1355.0
+      ],
+      "heading": 0.0
+    }
+  ],
+  "land": [
+    {
+      "terrain": "wellington",
+      "position": [
+        0.0,
+        0.0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

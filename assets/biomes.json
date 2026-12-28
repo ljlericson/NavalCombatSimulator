@@ -1,0 +1,50 @@
+{
+  "temperate": {
+    "name": "Temperate",
+    "beach": { "color": [150, 138, 108], "up_to": 3 },
+    "lowland": { "color": [98, 102, 62], "up_to": 220 },
+    "highland": { "color": [112, 108, 66], "up_to": 1500 },
+    "peak_color": [235, 240, 245],
+    "rock": { "color": [104, 98, 90], "min_slope": 36 },
+    "foliage": {
+      "color": [52, 64, 40], "coverage": 0.55, "spacing": 11, "height": 11, "roundness": 0.9,
+      "min_altitude": 5, "max_altitude": 600, "max_slope": 38
+    }
+  },
+  "tropical": {
+    "name": "Tropical",
+    "beach": { "color": [214, 200, 160], "up_to": 4 },
+    "lowland": { "color": [62, 104, 40], "up_to": 400 },
+    "highland": { "color": [78, 98, 48], "up_to": 3500 },
+    "peak_color": [130, 126, 116],
+    "rock": { "color": [92, 82, 72], "min_slope": 45 },
+    "foliage": {
+      "color": [30, 74, 24], "coverage": 0.85, "spacing": 11, "height": 16, "roundness": 1.0,
+      "min_altitude": 4, "max_altitude": 2000, "max_slope": 48
+    }
+  },
+  "desert": {
+    "name": "Desert",
+    "beach": { "color": [216, 190, 142], "up_to": 6 },
+    "lowland": { "color": [198, 162, 108], "up_to": 200 },
+    "highland": { "color": [168, 122, 80], "up_to": 4000 },
+    "peak_color": [150, 112, 80],
+    "rock": { "color": [142, 98, 66], "min_slope": 30 },
+    "foliage": {
+      "color": [104, 108, 60], "coverage": 0.12, "spacing": 18, "height": 2.5, "roundness": 1.0,
+      "min_altitude": 3, "max_altitude": 800, "max_slope": 22
+    }
+  },
+  "arctic": {
+    "name": "Arctic",
+    "beach": { "color": [120, 118, 114], "up_to": 3 },
+    "lowland": { "color": [206, 214, 220], "up_to": 120 },
+    "highland": { "color": [232, 238, 244], "up_to": 300 },
+    "peak_color": [246, 249, 252],
+    "rock": { "color": [82, 82, 86], "min_slope": 34 },
+    "foliage": {
+      "color": [36, 54, 40], "coverage": 0.15, "spacing": 14, "height": 9, "roundness": 0.1,
+      "min_altitude": 6, "max_altitude": 200, "max_slope": 28
+    }
+  }
+}

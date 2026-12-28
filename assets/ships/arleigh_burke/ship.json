@@ -1,0 +1,14 @@
+{
+  "name": "USS Arleigh Burke (DDG-51)",
+  "model": "../../AB_D/scene.gltf",
+  "model_heading": 180,
+  "scale": 1.0,
+  "draught": 9.4,
+  "guns": [
+    { "name": "5-inch Mk 45", "position": [0, 10, 53], "facing": 0, "arc": 300 },
+    { "name": "Forward CIWS", "position": [0, 13.4, 33.9], "facing": 0, "arc": 270 },
+    { "name": "Aft CIWS", "position": [0, 12.6, -26.4], "facing": 180, "arc": 270 },
+    { "name": "Starboard Mk 38", "position": [9.8, 7.8, -0.4], "facing": 90, "arc": 160 },
+    { "name": "Port Mk 38", "position": [-9.8, 7.8, -0.2], "facing": 270, "arc": 160 }
+  ]
+}

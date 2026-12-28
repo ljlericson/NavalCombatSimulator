@@ -18,12 +18,14 @@ struct Frame {
     // The square of the world (x and z) covered by the cloud shadow map.
     shadow_center: vec2f,
     shadow_size: f32,
-    water_level: f32,
     // Size of the largest waves.
     wave_length: f32,
     wave_height: f32,
-    // Distance at which the sea has mostly faded into the horizon.
+    // Distance at which things have mostly faded into the horizon.
     haze_distance: f32,
+    // Graphics settings.
+    tree_distance: f32,
+    cloud_steps: f32,
 }
 
 @group(0) @binding(0)
@@ -34,13 +36,20 @@ struct ScreenVertex {
     @location(0) ndc: vec2f,
 }
 
-// One triangle that covers the whole screen, at the far plane.
+// One triangle that covers the whole screen, infinitely far away. Depth is 1
+// right in front of the camera and 0 at infinity.
 fn screen_triangle(index: u32) -> ScreenVertex {
     let ndc = vec2f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0);
-    return ScreenVertex(vec4f(ndc, 1.0, 1.0), ndc);
+    return ScreenVertex(vec4f(ndc, 0.0, 1.0), ndc);
 }
 
-// From the camera to whatever is at this pixel and depth, in world units.
+// The direction in which this pixel looks.
+fn view_direction(ndc: vec2f) -> vec3f {
+    return normalize(camera_to_pixel(ndc, 1.0));
+}
+
+// From the camera to whatever is at this pixel and depth, in metres. The depth
+// must not be 0.
 fn camera_to_pixel(ndc: vec2f, depth: f32) -> vec3f {
     let offset = frame.clip_to_offset * vec4f(ndc, depth, 1.0);
     return offset.xyz / offset.w;
@@ -59,4 +68,14 @@ fn sky_color(direction: vec3f) -> vec3f {
     let up = smoothstep(0.0, 1.0, pow(max(direction.y, 0.0), 0.6));
     let down = smoothstep(0.0, 0.35, -direction.y);
     return mix(mix(SKY_HORIZON, SKY_ZENITH, up), SKY_BELOW, down);
+}
+
+// How much of what lies this far away has faded into the horizon.
+fn haze_amount(distance: f32) -> f32 {
+    return 1.0 - exp(-pow(distance / frame.haze_distance, 1.5));
+}
+
+fn add_haze(color: vec3f, position: vec3f) -> vec3f {
+    let distance = distance(position, frame.camera_position);
+    return mix(color, SKY_HORIZON, haze_amount(distance));
 }

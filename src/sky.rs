@@ -22,8 +22,8 @@ impl Sky {
             Some(wgpu::DepthStencilState {
                 format: Texture::DEPTH_FORMAT,
                 depth_write_enabled: Some(false),
-                // The sky sits exactly at the far plane, where the depth was cleared.
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                // The sky sits exactly at infinity, which is what the depth was cleared to.
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),

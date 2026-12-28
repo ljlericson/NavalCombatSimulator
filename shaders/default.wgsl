@@ -40,5 +40,5 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let colour = textureSample(diffuse_texture, diffuse_sampler, in.uv);
     let light = surface_light(in.world_position, normalize(in.normal));
-    return vec4f(colour.rgb * light, colour.a);
+    return vec4f(add_haze(colour.rgb * light, in.world_position), colour.a);
 }

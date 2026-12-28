@@ -11,7 +11,7 @@ fn vs_main(@builtin(vertex_index) index: u32) -> ScreenVertex {
 
 @fragment
 fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
-    let direction = normalize(camera_to_pixel(in.ndc, 1.0));
+    let direction = view_direction(in.ndc);
     // For small angles, the distance between two directions is the angle.
     let angle = length(direction - frame.sun_direction);
     let edge = fwidth(angle);

@@ -3,15 +3,14 @@
 
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::camera::Camera;
+use crate::data::Level;
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
+use crate::land::Land;
 use crate::model::Model;
-
-/// Radians per second, for objects placed by `Scene::from_models`.
-const SPIN_SPEED: f32 = 0.0;
 
 /// Identifies an object for as long as the scene exists. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -27,94 +26,81 @@ impl ObjectId {
 /// One thing in the world. Many objects can share a model.
 pub struct Object {
     pub model: Rc<Model>,
-    /// Where the centre of the model sits.
+    /// Where the model's own origin goes. For ships that is the waterline.
     pub position: Vec3,
     pub rotation: Quat,
     pub scale: f32,
-    /// Radians per second around the vertical axis.
-    pub spin_speed: f32,
 }
 
 impl Object {
-    pub fn new(model: Rc<Model>) -> Self {
-        Self {
-            model,
-            position: Vec3::ZERO,
-            rotation: Quat::IDENTITY,
-            scale: 1.0,
-            spin_speed: 0.0,
-        }
-    }
-
-    /// Model space to world space. Rotates and scales around the model's centre.
+    /// Model space to world space.
     pub fn transform(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), self.rotation, self.position)
-            * Mat4::from_translation(-self.model.center)
     }
 }
 
+/// Turn from looking north to a compass heading.
+pub fn heading_rotation(degrees: f32) -> Quat {
+    Quat::from_rotation_y(-degrees.to_radians())
+}
+
+/// The sea is at height 0. One unit is one metre.
 pub struct Scene {
     pub camera: Camera,
     pub environment: Environment,
+    pub lands: Vec<Land>,
     objects: BTreeMap<ObjectId, Object>,
     next_id: u64,
     events: EventQueue,
 }
 
 impl Scene {
-    /// Line the models up side by side, with the camera looking at all of them.
-    pub fn from_models(models: Vec<Rc<Model>>) -> Self {
-        let mut scene = Self {
-            camera: Camera::new(1.0),
-            environment: Environment::new(1.0, 1.0, 0.0),
+    pub fn new() -> Self {
+        Self {
+            camera: Camera::new(),
+            environment: Environment::new(&Level::default(), 0.0),
+            lands: Vec::new(),
             objects: BTreeMap::new(),
             next_id: 0,
             events: EventQueue::default(),
-        };
-
-        // Ship models have their waterline at height 0. Objects are placed by
-        // their centre, which moves that line down.
-        let (model_radius, water_level) = models
-            .iter()
-            .max_by(|a, b| a.radius.total_cmp(&b.radius))
-            .map_or((1.0, 0.0), |m| {
-                (m.radius, (-m.center.y).clamp(-m.radius, m.radius))
-            });
-
-        let width: f32 = models.iter().map(|m| m.radius * 2.0).sum();
-        let mut left = -width * 0.5;
-        for model in models {
-            let radius = model.radius;
-            scene.spawn(Object {
-                position: Vec3::X * (left + radius),
-                spin_speed: SPIN_SPEED,
-                ..Object::new(model)
-            });
-            left += radius * 2.0;
         }
-
-        scene.camera = Camera::new(scene.radius());
-        scene.environment = Environment::new(scene.radius(), model_radius, water_level);
-        scene
     }
 
-    pub fn spawn(&mut self, object: Object) -> ObjectId {
+    /// Replace everything except the camera. This raises one `SceneLoaded`
+    /// instead of an event for each object.
+    pub fn load(&mut self, environment: Environment, objects: Vec<Object>, lands: Vec<Land>) {
+        self.environment = environment;
+        self.lands = lands;
+        self.objects.clear();
+        for object in objects {
+            self.insert(object);
+        }
+        self.events.push(GameEvent::SceneLoaded);
+    }
+
+    fn insert(&mut self, object: Object) -> ObjectId {
         let id = ObjectId(self.next_id);
         self.next_id += 1;
         self.objects.insert(id, object);
+        id
+    }
+
+    #[allow(dead_code, reason = "for gameplay; levels are loaded as a whole")]
+    pub fn spawn(&mut self, object: Object) -> ObjectId {
+        let id = self.insert(object);
         self.events.push(GameEvent::ObjectSpawned(id));
         id
     }
 
     /// Returns the removed object, or `None` if it was already gone.
-    #[allow(dead_code, reason = "nothing in the app removes objects yet")]
+    #[allow(dead_code, reason = "for gameplay; levels are loaded as a whole")]
     pub fn despawn(&mut self, id: ObjectId) -> Option<Object> {
         let object = self.objects.remove(&id)?;
         self.events.push(GameEvent::ObjectDespawned(id));
         Some(object)
     }
 
-    #[allow(dead_code, reason = "nothing in the app edits single objects yet")]
+    #[allow(dead_code, reason = "for gameplay; levels are loaded as a whole")]
     pub fn object_mut(&mut self, id: ObjectId) -> Option<&mut Object> {
         self.objects.get_mut(&id)
     }
@@ -123,34 +109,21 @@ impl Scene {
         self.objects.values()
     }
 
+    /// Height of the ground or sea floor, or `None` over open sea.
+    pub fn ground_height(&self, position: Vec2) -> Option<f32> {
+        self.lands
+            .iter()
+            .filter_map(|land| land.height(position))
+            .reduce(f32::max)
+    }
+
     pub fn update(&mut self, elapsed: Duration) {
         self.camera.update(elapsed);
         self.environment.update(elapsed);
-        for object in self.objects.values_mut() {
-            let turn = Quat::from_rotation_y(object.spin_speed * elapsed.as_secs_f32());
-            object.rotation = (turn * object.rotation).normalize();
-        }
     }
 
     pub fn take_events(&mut self) -> Vec<GameEvent> {
         self.events.take()
-    }
-
-    pub fn on_event(&mut self, event: GameEvent) {
-        match event {
-            // Keep the camera's speed and clip planes suited to the scene's size.
-            GameEvent::ObjectSpawned(_) | GameEvent::ObjectDespawned(_) => {
-                self.camera.set_scene_radius(self.radius());
-            }
-        }
-    }
-
-    /// Radius of a sphere around the origin that contains every object.
-    fn radius(&self) -> f32 {
-        self.objects
-            .values()
-            .map(|o| o.position.length() + o.model.radius * o.scale)
-            .fold(0.001, f32::max)
     }
 }
 
@@ -158,41 +131,42 @@ impl Scene {
 mod tests {
     use super::*;
 
-    fn scene(radii: &[f32]) -> Scene {
-        Scene::from_models(radii.iter().map(|&r| Rc::new(Model::empty(r))).collect())
+    fn object() -> Object {
+        Object {
+            model: Rc::new(Model::empty()),
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: 1.0,
+        }
     }
 
     #[test]
-    fn models_are_lined_up_without_overlapping() {
-        let scene = scene(&[1.0, 3.0, 2.0]);
-        let x: Vec<f32> = scene.objects().map(|o| o.position.x).collect();
-        assert_eq!(x, [-5.0, -1.0, 4.0]);
-        assert_eq!(scene.radius(), 6.0);
-    }
-
-    #[test]
-    fn a_single_model_sits_at_the_origin() {
-        let scene = scene(&[2.0]);
-        let object = scene.objects().next().unwrap();
-        let center = object.transform().transform_point3(object.model.center);
-        assert!(center.length() < 1e-5);
-        assert_eq!(scene.radius(), 2.0);
+    fn loading_replaces_everything_with_one_event() {
+        let mut scene = Scene::new();
+        scene.spawn(object());
+        scene.take_events();
+        let environment = Environment::new(&Level::default(), 0.0);
+        scene.load(environment, vec![object(), object()], Vec::new());
+        assert_eq!(scene.objects().len(), 2);
+        assert_eq!(scene.take_events(), [GameEvent::SceneLoaded]);
     }
 
     #[test]
     fn spawning_and_despawning_raise_events() {
-        let mut scene = scene(&[1.0]);
-        scene.take_events();
-        let id = scene.spawn(Object::new(Rc::new(Model::empty(5.0))));
+        let mut scene = Scene::new();
+        let id = scene.spawn(object());
         assert_eq!(scene.take_events(), [GameEvent::ObjectSpawned(id)]);
-
-        scene.object_mut(id).unwrap().scale = 2.0;
-        assert_eq!(scene.radius(), 10.0);
+        assert!(scene.object_mut(id).is_some());
 
         assert!(scene.despawn(id).is_some());
         assert!(scene.despawn(id).is_none());
         assert_eq!(scene.take_events(), [GameEvent::ObjectDespawned(id)]);
         assert!(scene.object_mut(id).is_none());
-        assert_eq!(scene.objects().len(), 1);
+    }
+
+    #[test]
+    fn headings_turn_clockwise_from_north() {
+        let east = heading_rotation(90.0) * Vec3::NEG_Z;
+        assert!(east.distance(Vec3::X) < 1e-6);
     }
 }

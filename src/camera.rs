@@ -1,29 +1,35 @@
-//! A free-flying camera: WASD to move, hold the right mouse button to look around.
+//! A free-flying camera: WASD to move, Shift to go faster, hold the right mouse
+//! button to look around.
 
 use std::{f32::consts::FRAC_PI_2, time::Duration};
 
 use glam::{
-    Mat4, Vec3,
-    camera::rh::{proj::directx::perspective, view::look_at_mat4},
+    Mat4, Vec2, Vec3,
+    camera::rh::{proj::directx::perspective_infinite_reverse, view::look_at_mat4},
 };
 use winit::keyboard::KeyCode;
 
+use crate::data::CameraStart;
+
 /// Field of view across the narrower side of the window.
 const FOV: f32 = 45.0 * std::f32::consts::PI / 180.0;
+/// Nothing closer than this is drawn.
+const NEAR: f32 = 0.5;
 /// Radians per unit of mouse movement.
 const LOOK_SENSITIVITY: f32 = 0.003;
 /// Stop just short of straight up/down, where the view direction meets the up axis.
 const MAX_PITCH: f32 = FRAC_PI_2 - 0.01;
+/// How much faster the camera moves while Shift is held.
+const FAST: f32 = 8.0;
 
-/// The scene is expected to be centred on the origin.
 pub struct Camera {
-    position: Vec3,
-    /// Radians. 0 looks along -Z, positive turns right.
+    pub position: Vec3,
+    /// Metres per second.
+    pub speed: f32,
+    /// Radians. 0 looks north, along -Z. Positive turns right.
     yaw: f32,
     /// Radians. 0 is level, positive looks up.
     pitch: f32,
-    /// Sets the movement speed and clip planes, so any size of model works.
-    scene_radius: f32,
     keys: Keys,
 }
 
@@ -33,25 +39,60 @@ struct Keys {
     back: bool,
     left: bool,
     right: bool,
+    fast: bool,
 }
 
 impl Camera {
-    /// Start slightly above the scene, far enough back to see all of it.
-    /// Low enough that the sky is in view too.
-    pub fn new(scene_radius: f32) -> Self {
-        let distance = scene_radius / (FOV * 0.5).sin() * 1.1;
-        let position = Vec3::new(0.0, 0.12, 1.0).normalize() * distance;
+    pub fn new() -> Self {
         Self {
-            position,
+            position: Vec3::new(0.0, 60.0, 400.0),
+            speed: 80.0,
             yaw: 0.0,
-            pitch: -(position.y / distance).asin(),
-            scene_radius,
+            pitch: 0.0,
             keys: Keys::default(),
         }
     }
 
-    pub fn set_scene_radius(&mut self, radius: f32) {
-        self.scene_radius = radius;
+    pub fn place(&mut self, start: &CameraStart) {
+        self.position = Vec3::from(start.position);
+        self.yaw = start.heading.to_radians();
+        self.pitch = start.pitch.to_radians().clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// The opposite of `place`.
+    pub fn placement(&self) -> CameraStart {
+        CameraStart {
+            position: self.position.to_array(),
+            heading: self.yaw.to_degrees().rem_euclid(360.0),
+            pitch: self.pitch.to_degrees(),
+        }
+    }
+
+    /// Look at a ship from its side.
+    pub fn visit(&mut self, target: Vec2, distance: f32) {
+        self.place(&CameraStart {
+            position: [
+                target.x + distance * 0.6,
+                distance * 0.3,
+                target.y + distance * 0.8,
+            ],
+            heading: -36.87,
+            pitch: -14.0,
+        });
+    }
+
+    /// The spot on the sea in the middle of the view, or one some way ahead if
+    /// the camera isn't looking down at the sea.
+    pub fn sea_in_view(&self) -> Vec2 {
+        const FURTHEST: f32 = 5000.0;
+        let forward = self.forward();
+        let level = Vec2::new(self.yaw.sin(), -self.yaw.cos());
+        let distance = if self.position.y > 0.0 && forward.y < -0.01 {
+            (self.position.y / -forward.y * self.pitch.cos()).min(FURTHEST)
+        } else {
+            1000.0
+        };
+        Vec2::new(self.position.x, self.position.z) + level * distance
     }
 
     pub fn key(&mut self, code: KeyCode, pressed: bool) {
@@ -60,6 +101,7 @@ impl Camera {
             KeyCode::KeyS => self.keys.back = pressed,
             KeyCode::KeyA => self.keys.left = pressed,
             KeyCode::KeyD => self.keys.right = pressed,
+            KeyCode::ShiftLeft => self.keys.fast = pressed,
             _ => {}
         }
     }
@@ -82,13 +124,10 @@ impl Camera {
         let right = forward.cross(Vec3::Y).normalize();
         let direction = forward * axis(self.keys.forward, self.keys.back)
             + right * axis(self.keys.right, self.keys.left);
+        let speed = self.speed * if self.keys.fast { FAST } else { 1.0 };
         // Cap the step so a long stall doesn't fling the camera away.
         let seconds = elapsed.as_secs_f32().min(0.1);
-        self.position += direction.normalize_or_zero() * self.scene_radius * seconds;
-    }
-
-    pub fn position(&self) -> Vec3 {
-        self.position
+        self.position += direction.normalize_or_zero() * speed * seconds;
     }
 
     /// World space to clip space.
@@ -106,18 +145,49 @@ impl Camera {
         look_at_mat4(position, position + self.forward(), Vec3::Y)
     }
 
+    /// Depth is 1 up close and falls to 0 at infinity. Floating point numbers
+    /// are finest near 0, which makes up for how perspective squeezes the
+    /// distance: things kilometres away still sort correctly.
     fn projection(&self, aspect: f32) -> Mat4 {
         // Tall windows get a larger vertical angle so the sides aren't cut off.
         let fov_y = 2.0 * ((FOV * 0.5).tan() / aspect.min(1.0)).atan();
-        let near = self.scene_radius * 0.01;
-        let far = self.position.length() + self.scene_radius * 2.0;
         // glam's "directx" projection is Y-up with 0..1 depth, which is also wgpu's convention.
-        perspective(fov_y, aspect, near, far)
+        perspective_infinite_reverse(fov_y, aspect, NEAR)
     }
 
     fn forward(&self) -> Vec3 {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.sin_cos();
         Vec3::new(yaw_sin * pitch_cos, pitch_sin, -yaw_cos * pitch_cos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visiting_puts_the_target_in_the_middle() {
+        let mut camera = Camera::new();
+        let target = Vec2::new(5000.0, -3000.0);
+        camera.visit(target, 300.0);
+        let on_screen = camera
+            .view_proj(1.5)
+            .project_point3(Vec3::new(target.x, 10.0, target.y));
+        assert!(on_screen.x.abs() < 0.05 && on_screen.y.abs() < 0.2);
+        assert!(camera.sea_in_view().distance(target) < 100.0);
+    }
+
+    #[test]
+    fn placement_is_the_opposite_of_place() {
+        let start = CameraStart {
+            position: [1.0, 2.0, 3.0],
+            heading: 270.0,
+            pitch: -10.0,
+        };
+        let mut camera = Camera::new();
+        camera.place(&start);
+        let back = camera.placement();
+        assert!((back.heading - 270.0).abs() < 0.01 && (back.pitch + 10.0).abs() < 0.01);
     }
 }

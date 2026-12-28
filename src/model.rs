@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use anyhow::ensure;
-use glam::Vec3;
 use wgpu::util::DeviceExt;
 
 use crate::loaders;
@@ -46,10 +45,6 @@ struct Mesh {
 pub struct Model {
     meshes: Vec<Mesh>,
     materials: Vec<wgpu::BindGroup>,
-    /// Centre of the bounding box, used to frame the camera.
-    pub center: Vec3,
-    /// Radius of a sphere around `center` that contains every vertex.
-    pub radius: f32,
 }
 
 impl Model {
@@ -84,14 +79,7 @@ impl Model {
             .collect();
 
         let mut meshes = Vec::new();
-        let mut min = Vec3::splat(f32::MAX);
-        let mut max = Vec3::splat(f32::MIN);
-
         for mesh in data.meshes.iter().filter(|m| !m.indices.is_empty()) {
-            for vertex in &mesh.vertices {
-                min = min.min(Vec3::from(vertex.position));
-                max = max.max(Vec3::from(vertex.position));
-            }
             meshes.push(Mesh {
                 vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("mesh vertices"),
@@ -114,22 +102,15 @@ impl Model {
             path.display()
         );
 
-        Ok(Self {
-            meshes,
-            materials,
-            center: (min + max) * 0.5,
-            radius: ((max - min).length() * 0.5).max(0.001),
-        })
+        Ok(Self { meshes, materials })
     }
 
     /// A model with nothing to draw, for tests that have no GPU.
     #[cfg(test)]
-    pub fn empty(radius: f32) -> Self {
+    pub fn empty() -> Self {
         Self {
             meshes: Vec::new(),
             materials: Vec::new(),
-            center: Vec3::ONE,
-            radius,
         }
     }
 

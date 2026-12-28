@@ -1,8 +1,7 @@
 // Volumetric clouds: march a ray through the cloud layer, adding up the light
 // scattered towards the camera. The result is blended over the finished scene.
 
-// Quality against speed.
-const VIEW_STEPS = 64;
+// Quality against speed. The steps along the view ray are a graphics setting.
 const LIGHT_STEPS = 5;
 
 // Lengths are in multiples of the layer's thickness, so any scene scale works.
@@ -74,12 +73,12 @@ fn vs_main(@builtin(vertex_index) index: u32) -> ScreenVertex {
 
 @fragment
 fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
-    let direction = normalize(camera_to_pixel(in.ndc, 1.0));
+    let direction = view_direction(in.ndc);
     var range = layer_range(direction);
 
-    // Stop at models and at the sea, whichever comes first.
+    // Stop at solid things and at the sea, whichever comes first.
     range.y = min(range.y, scene_distance(in));
-    let to_water = (frame.water_level - frame.camera_position.y) / direction.y;
+    let to_water = (-frame.camera_position.y) / direction.y;
     if to_water > 0.0 {
         range.y = min(range.y, to_water);
     }
@@ -98,10 +97,10 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     var distance_sum = 0.0;
     var weight_sum = 0.0;
 
-    for (var i = 0; i < VIEW_STEPS; i++) {
-        let x = (f32(i) + offset) / f32(VIEW_STEPS);
+    for (var i = 0; i < i32(frame.cloud_steps); i++) {
+        let x = (f32(i) + offset) / frame.cloud_steps;
         let t = range.x + (range.y - range.x) * mix(x * x, x, evenness);
-        let step = (range.y - range.x) / f32(VIEW_STEPS) * mix(2.0 * x, 1.0, evenness);
+        let step = (range.y - range.x) / frame.cloud_steps * mix(2.0 * x, 1.0, evenness);
 
         let position = frame.camera_position + direction * t;
         let cloud = density(position, true);

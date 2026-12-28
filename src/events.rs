@@ -8,8 +8,12 @@ use crate::scene::ObjectId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameEvent {
+    /// Everything in the scene was replaced. Earlier ids are no longer valid.
+    SceneLoaded,
+    #[allow(dead_code, reason = "no listener needs the id yet")]
     ObjectSpawned(ObjectId),
     /// The object is already gone, so its id can no longer be looked up.
+    #[allow(dead_code, reason = "no listener needs the id yet")]
     ObjectDespawned(ObjectId),
 }
 

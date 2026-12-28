@@ -9,8 +9,8 @@ const HIT_STEPS = 3;
 
 const WATER_DEEP = vec3f(0.012, 0.075, 0.115);
 const WATER_CREST = vec3f(0.03, 0.17, 0.18);
-// How quickly things disappear below the surface, per wave length.
-const MURKINESS = 1.8;
+// How quickly things disappear below the surface, per metre.
+const MURKINESS = 0.09;
 
 struct Waves {
     height: f32,
@@ -25,12 +25,12 @@ fn waves(start: vec2f, footprint: f32) -> Waves {
     var p = start;
     var angle = 0.6;
     var frequency = TAU / frame.wave_length;
-    var amplitude = frame.wave_height * 0.25;
+    var amplitude = frame.wave_height * 0.45;
     var out = Waves(0.0, vec2f(0.0), 0.0);
     for (var i = 0; i < WAVE_COUNT; i++) {
         let direction = vec2f(cos(angle), sin(angle));
         // Longer waves travel faster, as on real deep water.
-        let speed = 1.6 * sqrt(frequency * frame.wave_length / TAU);
+        let speed = sqrt(9.81 * frequency);
         let phase = dot(direction, p) * frequency + frame.time * speed + f32(i) * 1.7;
         // Sharper crests and flatter troughs than a plain sine.
         let wave = exp(sin(phase) - 1.0);
@@ -58,11 +58,11 @@ fn vs_main(@builtin(vertex_index) index: u32) -> ScreenVertex {
 
 @fragment
 fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
-    let direction = normalize(camera_to_pixel(in.ndc, 1.0));
+    let direction = view_direction(in.ndc);
     let pixel_angle = length(fwidth(direction));
 
     let camera = frame.camera_position;
-    let above = camera.y - frame.water_level;
+    let above = camera.y;
     var distance = -above / direction.y;
     if distance <= 0.0 || abs(direction.y) < 1e-6 {
         discard;
@@ -88,7 +88,7 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let position = camera + direction * distance;
     let surface = waves(position.xz, footprint);
     let normal = normalize(vec3f(-surface.slope.x, 1.0, -surface.slope.y));
-    let haze = 1.0 - exp(-pow(distance / frame.haze_distance, 1.5));
+    let haze = haze_amount(distance);
 
     if above < 0.0 {
         // From below: a bright window overhead, fading to murk at an angle.
@@ -124,7 +124,7 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let body = mix(WATER_DEEP, WATER_CREST, crest * 0.5) * light;
 
     // How much of what is under water can be seen.
-    let depth = min(solid - distance, 1e6 * frame.wave_length) / frame.wave_length;
+    let depth = min(solid - distance, 1e6);
     let clear = exp(-depth * MURKINESS) * (1.0 - reflectance);
 
     let color = reflection * reflectance + body * (1.0 - reflectance - clear) + sun * glitter;

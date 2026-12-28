@@ -1,11 +1,9 @@
-//! The window: turns its events into calls on the scene and renderer.
+//! The window: turns its events into calls on the scene, menu and renderer.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use winit::{
@@ -16,7 +14,11 @@ use winit::{
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::model::Model;
+use crate::assets::Assets;
+use crate::data::{Catalog, Level};
+use crate::dev_menu::{Change, DevMenu};
+use crate::events::GameEvent;
+use crate::gui::Gui;
 use crate::renderer::Renderer;
 use crate::scene::Scene;
 
@@ -24,28 +26,64 @@ use crate::scene::Scene;
 struct State {
     window: Arc<Window>,
     renderer: Renderer,
+    assets: Assets,
     scene: Scene,
+    gui: Gui,
+    menu: DevMenu,
     /// True while the right mouse button is held.
     looking: bool,
     last_frame: Instant,
+    /// Smoothed, for display.
+    frame_seconds: f32,
 }
 
 impl State {
-    fn new(window: Window, model_paths: &[PathBuf]) -> anyhow::Result<Self> {
+    fn new(window: Window, level_path: &Path) -> anyhow::Result<Self> {
         let window = Arc::new(window);
-        let renderer = Renderer::new(window.clone())?;
-        let scene = Scene::from_models(load_models(&renderer, model_paths)?);
-        Ok(Self {
-            window,
-            renderer,
-            scene,
+        let level = Level::load(level_path)?;
+        let file = level_path
+            .file_stem()
+            .map(|name| name.to_string_lossy().into_owned());
+        let (catalog, problems) = Catalog::load();
+        for problem in &problems {
+            eprintln!("warning: {problem}");
+        }
+        let mut state = Self {
+            renderer: Renderer::new(window.clone())?,
+            assets: Assets::new(catalog),
+            scene: Scene::new(),
+            gui: Gui::new(&window),
+            menu: DevMenu::new(level, file, problems),
             looking: false,
             last_frame: Instant::now(),
-        })
+            frame_seconds: 0.0,
+            window,
+        };
+        state.rebuild_scene(Change::Opened);
+        Ok(state)
+    }
+
+    fn rebuild_scene(&mut self, change: Change) {
+        let level = &self.menu.level;
+        let problems = self.assets.build(&self.renderer, level, &mut self.scene);
+        for problem in &problems {
+            eprintln!("warning: {problem}");
+        }
+        if change == Change::Opened {
+            if let Some(start) = &level.camera {
+                self.scene.camera.place(start);
+            } else if let Some(ship) = level.ships.first() {
+                self.scene.camera.visit(ship.position.into(), 400.0);
+            }
+        }
+        self.menu.set_problems(problems);
     }
 
     /// Hide and hold the cursor while looking, so it can't leave the window.
     fn set_looking(&mut self, looking: bool) {
+        if self.looking == looking {
+            return;
+        }
         self.looking = looking;
         let window = &self.window;
         window.set_cursor_visible(!looking);
@@ -65,48 +103,72 @@ impl State {
     /// Tell every listener what happened. New listeners (sound, UI, ...) go here.
     fn dispatch_events(&mut self) {
         for event in self.scene.take_events() {
-            self.scene.on_event(event);
+            if event == GameEvent::SceneLoaded {
+                self.window.set_title(&self.menu.level.name);
+            }
         }
     }
 
     fn redraw(&mut self) {
         let now = Instant::now();
-        self.scene.update(now - self.last_frame);
+        let elapsed = now - self.last_frame;
         self.last_frame = now;
-        self.dispatch_events();
+        self.frame_seconds += (elapsed.as_secs_f32() - self.frame_seconds) * 0.05;
+
+        self.update(elapsed);
+
+        let mut change = Change::None;
+        let gui = self.gui.run(&self.window, |context| {
+            let result = self.menu.show(
+                context,
+                &self.assets.catalog,
+                &mut self.scene,
+                self.frame_seconds,
+            );
+            // egui may run this twice; don't lose what happened the first time.
+            if result != Change::None {
+                change = result;
+            }
+        });
+        if change != Change::None {
+            self.rebuild_scene(change);
+        }
+
+        self.renderer.set_graphics(&self.menu.graphics);
 
         // While hidden, wait for the Occluded(false) event instead.
-        if self.renderer.render(&self.scene) {
+        if self.renderer.render(&self.scene, gui) {
             self.window.request_redraw(); // keep animating
         }
     }
-}
 
-/// A path that is listed more than once is only loaded once.
-fn load_models(renderer: &Renderer, paths: &[PathBuf]) -> anyhow::Result<Vec<Rc<Model>>> {
-    let mut loaded: HashMap<&Path, Rc<Model>> = HashMap::new();
-    let mut models = Vec::new();
-    for path in paths {
-        let model = match loaded.get(path.as_path()) {
-            Some(model) => model.clone(),
-            None => Rc::new(renderer.load_model(path)?),
-        };
-        loaded.insert(path, model.clone());
-        models.push(model);
+    fn update(&mut self, elapsed: Duration) {
+        self.scene.update(elapsed);
+        self.dispatch_events();
     }
-    Ok(models)
+
+    fn on_key(&mut self, code: KeyCode, pressed: bool, for_menu: bool) {
+        // Releases always count, or a key could stay stuck.
+        if for_menu && pressed {
+            return;
+        }
+        if code == KeyCode::F1 && pressed {
+            self.menu.visible = !self.menu.visible;
+        }
+        self.scene.camera.key(code, pressed);
+    }
 }
 
 pub struct App {
-    model_paths: Vec<PathBuf>,
+    level_path: PathBuf,
     state: Option<State>,
     error: Option<anyhow::Error>,
 }
 
 impl App {
-    pub fn new(model_paths: Vec<PathBuf>) -> Self {
+    pub fn new(level_path: PathBuf) -> Self {
         Self {
-            model_paths,
+            level_path,
             state: None,
             error: None,
         }
@@ -125,9 +187,9 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::Wait);
         let state = event_loop
-            .create_window(Window::default_attributes().with_title("wgpu model viewer"))
+            .create_window(Window::default_attributes().with_title("Loading..."))
             .map_err(anyhow::Error::from)
-            .and_then(|window| State::new(window, &self.model_paths));
+            .and_then(|window| State::new(window, &self.level_path));
         match state {
             Ok(state) => {
                 state.window.request_redraw();
@@ -144,23 +206,25 @@ impl ApplicationHandler for App {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        let for_menu = state.gui.on_event(&state.window, &event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::KeyboardInput { event, .. }
-                if event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
-            {
-                event_loop.exit()
-            }
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    state.scene.camera.key(code, event.state.is_pressed());
+                let PhysicalKey::Code(code) = event.physical_key else {
+                    return;
+                };
+                if code == KeyCode::Escape && !for_menu {
+                    event_loop.exit();
+                }
+                if !event.repeat {
+                    state.on_key(code, event.state.is_pressed(), for_menu);
                 }
             }
             WindowEvent::MouseInput {
                 state: button_state,
                 button: MouseButton::Right,
                 ..
-            } => state.set_looking(button_state == ElementState::Pressed),
+            } => state.set_looking(button_state == ElementState::Pressed && !for_menu),
             WindowEvent::Focused(false) => {
                 state.scene.camera.release_keys();
                 state.set_looking(false);
@@ -172,6 +236,14 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(false) => state.window.request_redraw(),
             WindowEvent::RedrawRequested => state.redraw(),
             _ => {}
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(state) = &self.state
+            && let Err(error) = state.menu.graphics.save()
+        {
+            eprintln!("warning: could not save graphics settings: {error:#}");
         }
     }
 
