@@ -99,15 +99,25 @@ pub enum ShipClass {
     Warship,
     /// Carries what others need, and has to be protected.
     Supply,
+    /// A civilian ship on its way from port to port.
+    Cargo,
+    /// Small and harmless, unless somebody hides weapons on it.
+    Fishing,
 }
 
 impl ShipClass {
+    pub const ALL: [Self; 4] = [Self::Warship, Self::Supply, Self::Cargo, Self::Fishing];
+
     pub fn name(self, count: usize) -> &'static str {
         match (self, count) {
             (Self::Warship, 1) => "warship",
             (Self::Warship, _) => "warships",
             (Self::Supply, 1) => "supply ship",
             (Self::Supply, _) => "supply ships",
+            (Self::Cargo, 1) => "cargo ship",
+            (Self::Cargo, _) => "cargo ships",
+            (Self::Fishing, 1) => "fishing vessel",
+            (Self::Fishing, _) => "fishing vessels",
         }
     }
 }
@@ -119,13 +129,52 @@ pub enum Side {
     #[default]
     Ally,
     Enemy,
+    /// Has nothing to do with the battle.
+    Neutral,
 }
 
 impl Side {
+    /// The two that fight each other. Only these know, order or fire anything,
+    /// so they are the only ones to have a place in lists by side.
+    pub const FIGHTING: [Self; 2] = [Self::Ally, Self::Enemy];
+
+    /// Whom it fights.
     pub fn other(self) -> Self {
         match self {
             Self::Ally => Self::Enemy,
             Self::Enemy => Self::Ally,
+            Self::Neutral => Self::Neutral,
+        }
+    }
+}
+
+/// What the ships of a group are there for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupRole {
+    /// Takes orders from the commander of its side.
+    #[default]
+    Naval,
+    /// Civilian ships that sail where their starting orders say. Everybody
+    /// always sees them, because their transponders are on.
+    Merchant,
+    /// Fishing vessels that go about their business. On the enemy's side they
+    /// only pretend to: they raid merchant ships.
+    Fishing,
+}
+
+impl GroupRole {
+    pub const ALL: [Self; 3] = [Self::Naval, Self::Merchant, Self::Fishing];
+
+    pub fn is_naval(&self) -> bool {
+        *self == Self::Naval
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Naval => "Naval",
+            Self::Merchant => "Merchant",
+            Self::Fishing => "Fishing",
         }
     }
 }
@@ -259,6 +308,8 @@ pub struct GroupDef {
     pub name: String,
     #[serde(default)]
     pub side: Side,
+    #[serde(default, skip_serializing_if = "GroupRole::is_naval")]
+    pub role: GroupRole,
     /// Whether its radars are on when the level starts.
     #[serde(default)]
     pub radar: RadarMode,
@@ -371,6 +422,7 @@ impl Level {
         self.groups.push(GroupDef {
             name: name.clone(),
             side: Side::Ally,
+            role: GroupRole::Naval,
             radar: RadarMode::Active,
             speed: default_group_speed(),
             orders: Vec::new(),
@@ -632,6 +684,7 @@ mod tests {
         let group = GroupDef {
             name: "Red".into(),
             side: Side::Enemy,
+            role: GroupRole::Fishing,
             radar: RadarMode::Passive,
             speed: 15.0,
             orders: vec!["move 1 km west".parse().unwrap(), Order::Stop],

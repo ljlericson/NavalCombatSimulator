@@ -10,13 +10,17 @@ use crate::combat::random::Random;
 use crate::combat::sensors;
 use crate::combat::weapons::{MountKind, Munition, Role, Seeker};
 use crate::data::Side;
-use crate::effects::Effects;
+use crate::effects::{Effects, Engine};
 use crate::fleet::Fleet;
 use crate::navigation::Seabed;
 use crate::ship::Ship;
 
 /// Missiles climb out of their launcher for this long before they turn.
 const BOOST: f32 = 1.2;
+/// Seconds that a booster burns, bright and with a lot of smoke. After that,
+/// anti-ship missiles fly on with a small jet engine, and interceptors coast.
+const BOOSTER: f32 = 5.0;
+const INTERCEPTOR_BOOSTER: f32 = 9.0;
 /// Metres that a missile keeps above land.
 const TERRAIN_CLEARANCE: f32 = 40.0;
 /// Metres that a missile flies on after it passed a decoy.
@@ -63,6 +67,8 @@ pub struct Projectile {
     /// Seconds since each side noticed it.
     noticed: [f32; 2],
     next_puff: f32,
+    /// Where the last piece of its smoke trail ended.
+    trail: Vec3,
 }
 
 struct Shell {
@@ -137,6 +143,15 @@ impl Projectile {
         self.noticed[side as usize] < FORGET
     }
 
+    /// Is its booster still burning?
+    pub fn is_boosting(&self) -> bool {
+        match self.munition.role {
+            Role::Torpedo => false,
+            Role::Interceptor => self.age < INTERCEPTOR_BOOSTER,
+            _ => self.age < BOOSTER,
+        }
+    }
+
     /// Dangerous to ships?
     pub fn is_attack(&self) -> bool {
         self.munition.role != Role::Interceptor
@@ -183,6 +198,7 @@ impl Projectiles {
             lured: false,
             noticed: [f32::MAX; 2],
             next_puff: 0.0,
+            trail: position,
         });
     }
 
@@ -219,16 +235,22 @@ impl Projectiles {
     }
 
     /// Let both sides look for missiles. `dt` is the time since the last look.
-    /// Returns true for a side that noticed its first attack in a while.
-    pub fn look(&mut self, dt: f32, fleet: &Fleet, seabed: &Seabed) {
+    /// Returns the attacks that a side sees for the first time, by their ids.
+    pub fn look(&mut self, dt: f32, fleet: &Fleet, seabed: &Seabed) -> Vec<(Side, u32)> {
+        let mut warnings = Vec::new();
         for projectile in &mut self.flying {
             projectile.noticed[projectile.side as usize] = 0.0; // its own
             let other = projectile.side.other();
+            let before = projectile.noticed[other as usize];
             projectile.noticed[other as usize] += dt;
             if sensors::notices(other, projectile, fleet, seabed) {
                 projectile.noticed[other as usize] = 0.0;
+                if before == f32::MAX && projectile.is_attack() {
+                    warnings.push((other, projectile.id));
+                }
             }
         }
+        warnings
     }
 
     pub fn update(
@@ -285,7 +307,7 @@ impl Projectiles {
         self.shells.retain_mut(|shell| {
             shell.age += dt;
             if shell.age < shell.flight_time {
-                effects.shell(shell.position(), dt);
+                effects.shell(shell.position(), shell.velocity(), dt);
                 return true;
             }
             shell.land(fleet, effects, &mut impacts);
@@ -387,13 +409,21 @@ impl Projectile {
     }
 
     fn smoke(&mut self, dt: f32, effects: &mut Effects) {
-        effects.flame(self.position, self.velocity, dt);
-        self.next_puff -= self.velocity.length() * dt;
-        if self.next_puff <= 0.0 {
-            // Boosters smoke a lot, cruise engines hardly at all.
-            let boosting = self.age < 6.0 || self.munition.role == Role::Interceptor;
-            self.next_puff = if boosting { 8.0 } else { 60.0 };
-            effects.puff(self.position, if boosting { 1.0 } else { 0.25 });
+        let engine = if self.is_boosting() {
+            Engine::Booster
+        } else if self.munition.role == Role::Interceptor {
+            Engine::None
+        } else {
+            Engine::Jet
+        };
+        effects.missile(self.position, self.velocity, engine, dt);
+        if engine != Engine::Booster {
+            return;
+        }
+        let spacing = (self.velocity.length() * 0.04).max(5.0);
+        if self.trail.distance(self.position) > spacing {
+            effects.trail(self.trail, self.position);
+            self.trail = self.position;
         }
     }
 
@@ -476,7 +506,8 @@ impl Projectile {
             let height = self.position.y.max(8.0);
             let found = fleet.ships.iter().enumerate().filter(|(index, ship)| {
                 let way = ship.position - here;
-                fleet.side_of(*index) == Some(self.side.other())
+                // It can't tell an enemy from somebody who happens to be there.
+                fleet.side_of(*index).is_some_and(|side| side != self.side)
                     && !ship.damage.is_lost()
                     && way.length() < self.munition.seeker_range
                     && heading.dot(way.normalize_or_zero()) > 0.6
@@ -619,10 +650,17 @@ impl Shell {
         self.from.lerp(to, share) + Vec3::Y * rise
     }
 
+    fn velocity(&self) -> Vec3 {
+        let to = Vec3::new(self.to.x, 0.0, self.to.y);
+        let rise = GRAVITY * (self.flight_time * 0.5 - self.age);
+        (to - self.from) / self.flight_time + Vec3::Y * rise
+    }
+
     fn land(&self, fleet: &Fleet, effects: &mut Effects, impacts: &mut Vec<Impact>) {
         let small = self.munition.warhead < 1.0;
         let struck = fleet.ships.iter().enumerate().find_map(|(index, ship)| {
-            if fleet.side_of(index) != Some(self.side.other()) || ship.damage.is_lost() {
+            let side = fleet.side_of(index);
+            if side.is_none_or(|side| side == self.side) || ship.damage.is_lost() {
                 return None;
             }
             // Shells come in at an angle, so they also hit what stands up.

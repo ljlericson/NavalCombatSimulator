@@ -68,11 +68,13 @@ pub struct Layouts {
     pub cloud_noise: wgpu::BindGroupLayout,
     /// Group 2 in scene_depth.wgsl: the finished depth buffer.
     pub scene_depth: wgpu::BindGroupLayout,
+    /// Group 3 in sea_map.wgsl: where the maps are, the maps and a sampler.
+    pub sea_map: wgpu::BindGroupLayout,
     /// Group 1 in outline.wgsl: where the selected objects are.
     pub mask: wgpu::BindGroupLayout,
     /// Group 2 in land.wgsl: `LandUniform`, heights and surface.
     pub land: wgpu::BindGroupLayout,
-    /// Group 2 in default.wgsl: the colour texture.
+    /// Group 2 in default.wgsl: the colour texture. Also for other pictures.
     pub material: wgpu::BindGroupLayout,
     /// Group 3 in default.wgsl: `ObjectUniform`, one slot per object in a shared buffer.
     pub object: wgpu::BindGroupLayout,
@@ -110,6 +112,7 @@ impl Layouts {
         };
         let color = wgpu::TextureSampleType::Float { filterable: true };
         let image = texture(color, TextureViewDimension::D2);
+        let maps = texture(color, TextureViewDimension::D2Array);
         let volume = texture(color, TextureViewDimension::D3);
         let depth = texture(wgpu::TextureSampleType::Depth, TextureViewDimension::D2);
         let numbers = wgpu::TextureSampleType::Float { filterable: false };
@@ -125,6 +128,11 @@ impl Layouts {
                 &[volume, volume, sampler],
             ),
             scene_depth: layout("scene depth", ShaderStages::FRAGMENT, &[depth]),
+            sea_map: layout(
+                "sea map",
+                ShaderStages::FRAGMENT,
+                &[uniform(false), maps, sampler],
+            ),
             mask: layout("mask", ShaderStages::FRAGMENT, &[image]),
             land: layout(
                 "land",

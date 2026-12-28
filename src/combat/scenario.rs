@@ -122,6 +122,8 @@ pub enum Goal {
     },
     /// Not have lost after this long.
     Survive { minutes: f32 },
+    /// The opponent sinks this many vessels that have nothing to do with it.
+    Innocents { count: u32 },
 }
 
 /// The game modes to choose from in the menu.
@@ -133,6 +135,7 @@ pub enum Mode {
     Breakout,
     Escort(Escort),
     StraitControl,
+    ShippingLane,
 }
 
 /// What supply ships have to do while others protect them.
@@ -151,7 +154,7 @@ impl Escort {
 }
 
 impl Mode {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::FleetAction,
         Self::Assault,
         Self::Defence,
@@ -160,6 +163,7 @@ impl Mode {
         Self::Escort(Escort::Replenishment),
         Self::Escort(Escort::Raid),
         Self::StraitControl,
+        Self::ShippingLane,
     ];
 
     pub fn name(self) -> &'static str {
@@ -172,6 +176,7 @@ impl Mode {
             Self::Escort(Escort::Replenishment) => "Replenishment",
             Self::Escort(Escort::Raid) => "Convoy raid",
             Self::StraitControl => "Strait control",
+            Self::ShippingLane => "Shipping lane",
         }
     }
 
@@ -189,6 +194,10 @@ impl Mode {
                 "Get past the escorts and stop the enemy's supply ships from reaching the exit."
             }
             Self::StraitControl => "Hold the strait for longer than the enemy.",
+            Self::ShippingLane => {
+                "Protect the cargo ships in the lane. Some of the fishing vessels around it are \
+                 raiders, but sinking an innocent one ends your mission."
+            }
         }
     }
 
@@ -283,6 +292,15 @@ impl Mode {
                 let goals = vec![hold(Ally, "Strait", 45.0), hold(Enemy, "Strait", 45.0)];
                 (vec![zone("Strait", 4000.0)], goals)
             }
+            Self::ShippingLane => {
+                let goals = vec![
+                    survive(Ally, 60.0),
+                    destroy(Ally, 1.0),
+                    destroy_only(Enemy, 0.25, Some(ShipClass::Cargo)),
+                    goal(Enemy, Goal::Innocents { count: 1 }),
+                ];
+                (vec![], goals)
+            }
         };
         BattleDef {
             briefing: self.describe().into(),
@@ -308,7 +326,7 @@ impl BattleDef {
                 Goal::Reach {
                     zone, group, only, ..
                 } => (Some(zone), group.as_ref(), *only),
-                Goal::Survive { .. } => (None, None, None),
+                Goal::Survive { .. } | Goal::Innocents { .. } => (None, None, None),
             };
             let whose = match &goal.goal {
                 Goal::Destroy { .. } => goal.side.other(),
@@ -325,6 +343,7 @@ impl BattleDef {
                 let who = match whose {
                     Side::Ally => "allies",
                     Side::Enemy => "enemies",
+                    Side::Neutral => "neutrals",
                 };
                 problems.push(format!("a goal needs {} for the {who}", class.name(2)));
             }
@@ -340,12 +359,28 @@ impl BattleDef {
     }
 }
 
-impl Goal {
+impl GoalDef {
+    /// In the words of the player, who commands the allies.
     pub fn describe(&self) -> String {
+        match (&self.goal, self.side) {
+            (Goal::Innocents { count: 1 }, Side::Enemy) => "You sink an innocent vessel".into(),
+            (Goal::Innocents { count }, Side::Enemy) => {
+                format!("You sink {count} innocent vessels")
+            }
+            _ => self.goal.describe(),
+        }
+    }
+}
+
+impl Goal {
+    fn describe(&self) -> String {
         match self {
             Goal::Destroy { share, group, only } => {
                 let whom = whom(group, *only, "the opponent");
-                format!("Put {:.0}% of {whom} out of action", share * 100.0)
+                match share {
+                    0.995.. => format!("Put all of {whom} out of action"),
+                    _ => format!("Put {:.0}% of {whom} out of action", share * 100.0),
+                }
             }
             Goal::Hold {
                 zone,
@@ -363,6 +398,8 @@ impl Goal {
                 format!("Bring {:.0}% of {whom} to {zone}", share * 100.0)
             }
             Goal::Survive { minutes } => format!("Hold out for {minutes:.0} minutes"),
+            Goal::Innocents { count: 1 } => "The opponent sinks an innocent vessel".into(),
+            Goal::Innocents { count } => format!("The opponent sinks {count} innocent vessels"),
         }
     }
 }
@@ -395,6 +432,8 @@ pub struct Scenario {
     /// Seconds.
     pub time: f32,
     pub winner: Option<Side>,
+    /// Neutral ships that each side sank, by `Side as usize`.
+    innocents: [u32; 2],
     roster: Vec<Option<Entry>>,
 }
 
@@ -416,6 +455,7 @@ impl Scenario {
             battle,
             time: 0.0,
             winner: None,
+            innocents: [0; 2],
         }
     }
 
@@ -457,6 +497,21 @@ impl Scenario {
             }
         }
         (total > 0.0).then(|| part / total)
+    }
+
+    /// A side has sunk a neutral ship.
+    pub fn blame(&mut self, side: Side) {
+        self.innocents[side as usize] += 1;
+    }
+
+    /// Would the progress of this goal tell the player how many raiders there
+    /// are among the fishing vessels?
+    pub fn is_secret(&self, goal: &GoalDef) -> bool {
+        let is_raider =
+            |entry: &Entry| entry.side == Side::Enemy && entry.class == ShipClass::Fishing;
+        goal.side == Side::Ally
+            && matches!(goal.goal, Goal::Destroy { .. })
+            && self.roster.iter().flatten().any(is_raider)
     }
 
     pub fn losses(&self, side: Side, fleet: &Fleet) -> f32 {
@@ -514,6 +569,10 @@ impl Scenario {
                     self.progress[index] + step
                 }
                 Goal::Survive { minutes } => self.time / (minutes * 60.0).max(1.0),
+                Goal::Innocents { count } => {
+                    let sunk = self.innocents[side.other() as usize];
+                    sunk as f32 / *count.max(&1) as f32
+                }
             };
             self.progress[index] = progress.clamp(0.0, 1.0);
             // A hair less than 1, because the steps never add up exactly.
@@ -552,7 +611,7 @@ mod tests {
         for mode in Mode::ALL {
             let battle = mode.battle(Vec2::ZERO);
             for goal in &battle.goals {
-                assert!(!goal.goal.describe().is_empty());
+                assert!(!goal.describe().is_empty());
             }
             assert!(battle.goals.iter().any(|goal| goal.side == Side::Ally));
             assert!(battle.goals.iter().any(|goal| goal.side == Side::Enemy));

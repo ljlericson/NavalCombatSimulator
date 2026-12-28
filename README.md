@@ -5,15 +5,19 @@ command strike groups of destroyers at real scale: find the enemy before it find
 you, decide when to switch on your radar, and approve every missile your ships want
 to fire.
 
-![Destroyers launching missiles off the coast of Wellington](docs/launch.jpg)
+![A destroyer cutting through the waves](docs/sailing.jpg)
 
 ## Features
 
-- **You are the commander.** Give orders to naval groups by clicking on the map or
-  typing them ("move 5 km north west"). Ships keep formation and find their own way
-  around land and each other.
+- **You are the commander.** Give orders to naval groups with the
+  mouse. Ships keep formation and find their own way around land and each other.
 - **Ships ask before they fire.** They suggest weapons and numbers; you approve,
   change or decline. Only the close-in guns (CIWS), chaff and flares act alone.
+- **Missile warnings.** An alarm sounds and a banner shows what is coming. You choose
+  whether the group prepares an intercept or waits; only then does it ask to fire.
+- **A shipping lane to defend.** Cargo ships report their positions all the time, for
+  everyone to see. Fishing boats are all around, and a few of them are raiders. Find out
+  which ones: if you sink an innocent boat, you lose.
 - **Chaff.** Ships fire decoys at missiles that got through. Chaff rockets hang a
   screen that radar can't see through, so that a group can break off.
 - **Pick your own task force.** Spend points on warships and their loadouts, against a
@@ -23,23 +27,24 @@ to fire.
 - **Fog of war.** You only know what your ships have found, and the camera stays with
   them. The enemy commander plays by the same rules.
 - **Damage that matters.** Ships burn, flood, lose equipment, list and sink.
-- **Real terrain** from elevation data, volumetric clouds, and waves that move the
-  ships.
+- **Water that reacts.** Waves move the ships, hulls push the water aside and leave a
+  wake, and explosions throw it up and send out rings.
+- **Real terrain** from elevation data, and volumetric clouds.
 - **A level editor** inside the game, with these game modes: fleet action, assault,
-  defence, breakout, strait control, and three kinds of escort: bring a convoy through,
+  defence, breakout, strait control, shipping lane, and three kinds of escort: bring a convoy through,
   protect ships while they unload, or raid the enemy's convoy.
 
 | | |
 |---|---|
-| ![Ships asking for permission to fire at incoming missiles](docs/request.jpg) | ![Tomahawks launched at a contact on the radar](docs/command.jpg) |
-| Fifteen missiles incoming: what do you fire? | Tomahawks on their way to a contact 50 km away |
+| ![A red banner that warns about a missile launch](docs/warning.jpg) | ![A group asking for permission to fire at a missile](docs/request.jpg) |
+| A raider fires: prepare an intercept, or wait? | The group is ready and asks what to fire |
 
 | | |
 |---|---|
-| ![A destroyer next to a container ship](docs/escort.jpg) | ![Choosing warships before a battle](docs/planning.jpg) |
-| Escorting a convoy | Choosing a task force before the battle |
+| ![A fishing boat next to a burning container ship](docs/raid.jpg) | ![The briefing before a battle](docs/planning.jpg) |
+| This fishing boat isn't here to fish | The briefing before the battle |
 
-![Two damaged destroyers trailing smoke](docs/burning.jpg)
+![A missile hits a destroyer](docs/hit.jpg)
 
 ## Running it
 
@@ -55,6 +60,7 @@ cargo run --release -- levels/fleet_action.json
 | Level | |
 |---|---|
 | `levels/fleet_action.json` | Four against four on the open sea. Start here. |
+| `levels/shipping_lane.json` | Protect eight cargo ships from raiders that look like fishing boats. |
 | `levels/wellington_assault.json` | Take Wellington harbour from its defenders. |
 | `levels/wellington_defence.json` | Hold the harbour against a larger force. |
 | `levels/escort_convoy.json` | Bring three supply ships across 70 km of open sea. |
@@ -95,7 +101,7 @@ cargo run --release -- import-terrain "Gibraltar" 36.0 -5.5 40
 
 Work in progress. The only warship so far is the Arleigh Burke, and the balance of the
 weapons is an estimate. Planned: more ships, and a small local language model that
-understands typed orders and plans for the enemy.
+plans for the enemy.
 
 Run the tests with `cargo test`.
 
@@ -107,5 +113,11 @@ Run the tests with `cargo test`.
 - Supply ship model: ["Container Ship"](https://sketchfab.com/3d-models/container-ship-aaa41cca946b4a08bc08cf692b7757be)
   by [RM02](https://sketchfab.com/RM02), licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Fishing boat model: ["Fishing Boat VI"](https://sketchfab.com/3d-models/fishing-boat-vi-f9d0f1a971904da28488063f4e598586)
+  by [gogiart](https://sketchfab.com/agt14032013), licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Fishing boat model: ["Fishing Boat"](https://sketchfab.com/3d-models/fishing-boat-a3f138089e164200b34bfb1bebb978c2)
+  by [CharlieCatling](https://sketchfab.com/charliecatling), under the
+  [Sketchfab Standard licence](https://sketchfab.com/licenses)
 - Terrain: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) by
   Mapzen and Tilezen; see the [full credits](assets/terrain/ATTRIBUTION.md)

@@ -1,4 +1,5 @@
-//! The sea. All of it, waves included, happens in water.wgsl and waves.wgsl.
+//! The sea. The waves are in waves.wgsl, and what ships and explosions do to
+//! them comes from `sea_map.rs`.
 
 use crate::shader::{self, Layouts, shader_source};
 
@@ -19,12 +20,14 @@ impl Water {
                 "lighting.wgsl",
                 "scene_depth.wgsl",
                 "waves.wgsl",
+                "sea_map.wgsl",
                 "water.wgsl"
             ),
             &[
                 Some(&layouts.frame),
                 Some(&layouts.lighting),
                 Some(&layouts.scene_depth),
+                Some(&layouts.sea_map),
             ],
             shader::blended(target_format),
             None, // the depth buffer is read in the shader instead
@@ -33,7 +36,8 @@ impl Water {
     }
 
     /// Needs a pass without a depth attachment. Expects the frame (group 0),
-    /// lighting (group 1) and scene depth (group 2) to be set already.
+    /// lighting (group 1), scene depth (group 2) and sea map (group 3) to be set
+    /// already.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.pipeline);
         pass.draw(0..3, 0..1);

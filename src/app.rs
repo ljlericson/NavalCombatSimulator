@@ -24,6 +24,7 @@ use crate::events::GameEvent;
 use crate::gui::Gui;
 use crate::renderer::Renderer;
 use crate::scene::Scene;
+use crate::sound::Sound;
 
 /// Everything that exists only once the window is open.
 struct State {
@@ -35,6 +36,7 @@ struct State {
     menu: DevMenu,
     command: Command,
     battle: BattleUi,
+    sound: Sound,
     /// True while the right mouse button is held.
     looking: bool,
     last_frame: Instant,
@@ -61,6 +63,7 @@ impl State {
             menu: DevMenu::new(level, file, problems),
             command: Command::new(),
             battle: BattleUi::new(),
+            sound: Sound::new(),
             looking: false,
             last_frame: Instant::now(),
             frame_seconds: 0.0,
@@ -129,7 +132,7 @@ impl State {
         }
     }
 
-    /// Tell every listener what happened. New listeners (sound, UI, ...) go here.
+    /// Tell every listener what happened. New listeners go here.
     fn dispatch_events(&mut self) {
         for event in self.scene.take_events() {
             if event == GameEvent::SceneLoaded {
@@ -137,6 +140,7 @@ impl State {
             }
             self.command.on_event(&event, &self.scene);
             self.battle.on_event(&event);
+            self.sound.on_event(&event);
         }
     }
 
@@ -211,6 +215,9 @@ impl State {
     fn update(&mut self, elapsed: Duration) {
         self.scene.update(elapsed);
         self.dispatch_events();
+        let volume = self.menu.graphics.volume;
+        self.sound
+            .update(elapsed.as_secs_f32(), volume, &self.scene);
     }
 
     fn on_key(&mut self, code: KeyCode, pressed: bool, for_menu: bool) {

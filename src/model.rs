@@ -4,9 +4,10 @@
 use std::path::Path;
 
 use anyhow::ensure;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-use crate::loaders;
+use crate::loaders::{self, MeshData};
 use crate::shader;
 use crate::texture::Texture;
 
@@ -42,8 +43,27 @@ struct Mesh {
     material: usize,
 }
 
+/// The coarse version of a model has this many cells along its longest side.
+const COARSE_CELLS: f32 = 160.0;
+/// Pixels below which nobody sees whether a cell has any detail.
+const CELL_PIXELS: f32 = 1.2;
+/// Models smaller than this many pixels aren't drawn.
+const SMALLEST: f32 = 0.7;
+
+/// How much of a model is worth drawing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Hidden,
+    Coarse,
+    Fine,
+}
+
 pub struct Model {
     meshes: Vec<Mesh>,
+    coarse: Vec<Mesh>,
+    /// A sphere around all of it.
+    center: Vec3,
+    radius: f32,
     materials: Vec<wgpu::BindGroup>,
 }
 
@@ -78,9 +98,8 @@ impl Model {
             })
             .collect();
 
-        let mut meshes = Vec::new();
-        for mesh in data.meshes.iter().filter(|m| !m.indices.is_empty()) {
-            meshes.push(Mesh {
+        let upload = |mesh: &MeshData| {
+            (!mesh.indices.is_empty()).then(|| Mesh {
                 vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("mesh vertices"),
                     contents: bytemuck::cast_slice(&mesh.vertices),
@@ -93,8 +112,9 @@ impl Model {
                 }),
                 index_count: mesh.indices.len() as u32,
                 material: mesh.material,
-            });
-        }
+            })
+        };
+        let meshes: Vec<Mesh> = data.meshes.iter().filter_map(upload).collect();
 
         ensure!(
             !meshes.is_empty(),
@@ -102,7 +122,20 @@ impl Model {
             path.display()
         );
 
-        Ok(Self { meshes, materials })
+        let corners = data.meshes.iter().flat_map(|mesh| &mesh.vertices);
+        let corners = corners.map(|vertex| Vec3::from(vertex.position));
+        let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
+            (low.min(corner), high.max(corner))
+        });
+        let cell = (high - low).max_element().max(1e-3) / COARSE_CELLS;
+        let coarse = data.meshes.iter().map(|mesh| mesh.simplified(cell));
+        Ok(Self {
+            meshes,
+            coarse: coarse.filter_map(|mesh| upload(&mesh)).collect(),
+            center: (low + high) * 0.5,
+            radius: (high - low).length() * 0.5,
+            materials,
+        })
     }
 
     /// A model with nothing to draw, for tests that have no GPU.
@@ -110,18 +143,90 @@ impl Model {
     pub fn empty() -> Self {
         Self {
             meshes: Vec::new(),
+            coarse: Vec::new(),
+            center: Vec3::ZERO,
+            radius: 1.0,
             materials: Vec::new(),
+        }
+    }
+
+    /// How much to draw of an object with this model. `height` is that of the
+    /// screen in pixels.
+    pub fn detail(&self, transform: &Mat4, view_proj: &Mat4, height: f32) -> Detail {
+        let scale = transform.x_axis.truncate().length();
+        let radius = self.radius * scale;
+        let clip = *view_proj * transform.transform_point3(self.center).extend(1.0);
+        // The sides of the view, each as a plane through the camera.
+        let rows = view_proj.transpose();
+        let is_outside = [rows.x_axis, -rows.x_axis, rows.y_axis, -rows.y_axis]
+            .into_iter()
+            .zip([clip.x, -clip.x, clip.y, -clip.y])
+            .any(|(row, at)| {
+                let plane = row + rows.w_axis;
+                at + clip.w < -radius * plane.truncate().length()
+            });
+        if is_outside || clip.w < -radius {
+            return Detail::Hidden;
+        }
+        if clip.w < radius {
+            return Detail::Fine; // the camera may be inside
+        }
+        let pixels = rows.y_axis.truncate().length() * height * 0.5 / clip.w;
+        if radius * 2.0 * pixels < SMALLEST {
+            Detail::Hidden
+        } else if radius * 2.0 / COARSE_CELLS * pixels < CELL_PIXELS {
+            Detail::Coarse
+        } else {
+            Detail::Fine
         }
     }
 
     /// Expects the pipeline, frame (group 0), lighting (group 1)
     /// and object (group 3) to be set already.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        for mesh in &self.meshes {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, detail: Detail) {
+        let meshes = match detail {
+            Detail::Hidden => return,
+            Detail::Coarse => &self.coarse,
+            Detail::Fine => &self.meshes,
+        };
+        for mesh in meshes {
             pass.set_bind_group(2, &self.materials[mesh.material], &[]);
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec2;
+
+    use super::*;
+    use crate::camera::Camera;
+
+    #[test]
+    fn only_what_can_be_seen_is_drawn_in_full() {
+        let mut camera = Camera::new();
+        camera.visit(Vec2::ZERO, 300.0);
+        let view = camera.view_proj(1.5);
+        let model = Model {
+            radius: 100.0,
+            ..Model::empty()
+        };
+        let detail = |place: Vec3| {
+            let transform = Mat4::from_translation(place);
+            model.detail(&transform, &view, 1000.0)
+        };
+        let ahead = camera.forward();
+        let at = |distance: f32| camera.position + ahead * distance;
+        assert_eq!(detail(at(0.0)), Detail::Fine);
+        assert_eq!(detail(at(300.0)), Detail::Fine);
+        assert_eq!(detail(at(5000.0)), Detail::Coarse);
+        assert_eq!(detail(at(500_000.0)), Detail::Hidden);
+        assert_eq!(detail(at(-300.0)), Detail::Hidden);
+        let aside = ahead.cross(Vec3::Y) * 300.0;
+        assert_eq!(detail(at(300.0) + aside * 3.0), Detail::Hidden);
+        assert_ne!(detail(at(300.0) + aside * 0.8), Detail::Hidden, "partly");
     }
 }

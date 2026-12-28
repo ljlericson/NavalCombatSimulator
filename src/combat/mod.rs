@@ -9,6 +9,7 @@ pub mod projectiles;
 pub mod random;
 pub mod scenario;
 pub mod sensors;
+pub mod traffic;
 pub mod weapons;
 
 use glam::Vec3;
@@ -20,11 +21,12 @@ use crate::combat::fire_control::{FireControl, Plan, Purpose};
 use crate::combat::projectiles::{Impact, Projectiles};
 use crate::combat::random::Random;
 use crate::combat::scenario::{BattleDef, Scenario};
-use crate::combat::sensors::Picture;
+use crate::combat::sensors::{Picture, Standing};
+use crate::combat::traffic::Traffic;
 use crate::combat::weapons::Role;
 use crate::data::Side;
 use crate::effects::Effects;
-use crate::events::GameEvent;
+use crate::events::{GameEvent, Warning};
 use crate::fleet::Fleet;
 use crate::navigation::Seabed;
 
@@ -40,6 +42,9 @@ pub struct Battle {
     pub effects: Effects,
     pub scenario: Scenario,
     commander: Commander,
+    traffic: Traffic,
+    /// The side that hit each ship last, if any.
+    culprits: Vec<Option<Side>>,
     random: Random,
     until_look: f32,
     /// The latest request that the player was told about.
@@ -54,7 +59,10 @@ impl Default for Battle {
 
 impl Battle {
     pub fn new(rules: BattleDef, fleet: &Fleet, seed: u32) -> Self {
+        let mut random = Random::new(seed);
         Self {
+            traffic: Traffic::new(fleet, &mut random),
+            culprits: vec![None; fleet.ships.len()],
             pictures: Default::default(),
             fire: FireControl::default(),
             projectiles: Projectiles::default(),
@@ -62,7 +70,7 @@ impl Battle {
             effects: Effects::default(),
             scenario: Scenario::new(rules, fleet),
             commander: Commander::new(Side::Enemy),
-            random: Random::new(seed),
+            random,
             until_look: 0.0,
             announced: 0,
         }
@@ -89,6 +97,13 @@ impl Battle {
         visibility: f32,
     ) -> Vec<GameEvent> {
         self.effects.update(dt);
+        let calls = self.traffic.update(
+            dt,
+            fleet,
+            &mut self.projectiles,
+            &mut self.effects,
+            &mut self.random,
+        );
         if !fleet.has_enemies() {
             return Vec::new();
         }
@@ -99,12 +114,17 @@ impl Battle {
             }
         };
 
+        for call in calls {
+            report(Side::Ally, call);
+        }
+
+        let mut warnings = Vec::new();
         self.until_look -= dt;
         if self.until_look <= 0.0 {
             self.until_look += LOOK.max(dt);
-            for side in [Side::Ally, Side::Enemy] {
+            for side in Side::FIGHTING {
                 let picture = &mut self.pictures[side as usize];
-                let new = picture.update(
+                let news = picture.update(
                     side,
                     LOOK,
                     fleet,
@@ -113,11 +133,22 @@ impl Battle {
                     visibility,
                     &mut self.random,
                 );
-                for id in new {
+                for id in news.found {
                     report(side, format!("New contact: {id}"));
                 }
+                for (id, standing) in news.identified {
+                    let armed = standing == Standing::Hostile;
+                    if armed && let Some(contact) = picture.contact(id) {
+                        fleet.ships[contact.ship].unmasked = true; // it noticed that too
+                    }
+                    let text = match armed {
+                        true => format!("Contact {id} is armed. It is a raider!"),
+                        false => format!("Contact {id} is a harmless fishing vessel"),
+                    };
+                    report(side, text);
+                }
             }
-            self.projectiles.look(LOOK, fleet, seabed);
+            warnings = self.projectiles.look(LOOK, fleet, seabed);
         }
 
         let orders = self.fire.update(
@@ -178,7 +209,10 @@ impl Battle {
                     munition,
                     by,
                 } => {
+                    let victim = fleet.side_of(index);
+                    self.culprits[index] = Some(by);
                     let ship = &mut fleet.ships[index];
+                    ship.shake(&hit);
                     let displacement = ship.hull.displacement;
                     let mounts = &mut ship.equipment.mounts;
                     ship.damage
@@ -188,10 +222,8 @@ impl Battle {
                     }
                     let state = ship.damage.describe();
                     let name = ship.name();
-                    report(
-                        by.other(),
-                        format!("{name} hit by {}. {state}", munition.name),
-                    );
+                    let text = format!("{name} hit by {}. {state}", munition.name);
+                    report(victim.unwrap_or(Side::Neutral), text);
                     if let Some(contact) = self.pictures[by as usize].of_ship(index)
                         && contact.age < 5.0
                     {
@@ -210,8 +242,14 @@ impl Battle {
                 .damage
                 .sinking
                 .is_some_and(|time| time > SINKING_TIME * 0.7);
-            if burning && !under && self.random.chance(dt * 6.0) {
-                let along = self.random.range(-0.2, 0.2) * ship.hull.length;
+            if burning && !under && self.random.chance(dt * 10.0) {
+                // It burns in two places, so that the smoke of each hangs together.
+                let place = if self.random.chance(0.65) {
+                    0.08
+                } else {
+                    -0.07
+                };
+                let along = place * ship.hull.length;
                 let deck = ship.world_rotation() * Vec3::new(0.0, 10.0, along);
                 let strength = 0.6 + ship.damage.fire;
                 self.effects.fire(ship.world_position() + deck, strength);
@@ -225,6 +263,16 @@ impl Battle {
             fleet.dismiss(index);
             if side == Some(Side::Ally) {
                 report(Side::Ally, format!("{name} is sinking"));
+            } else if side == Some(Side::Neutral)
+                && let Some(culprit) = self.culprits[index]
+            {
+                self.scenario.blame(culprit);
+                if culprit == Side::Ally {
+                    report(
+                        Side::Ally,
+                        "We have sunk an innocent fishing vessel!".into(),
+                    );
+                }
             } else if let Some(contact) = self.pictures[0].of_ship(index)
                 && contact.age < 60.0
             {
@@ -232,6 +280,20 @@ impl Battle {
             }
         }
 
+        let ours = |(side, id): &(Side, u32)| {
+            let missile = self.projectiles.get(*id);
+            missile.filter(|_| *side == Side::Ally)
+        };
+        let seen: Vec<_> = warnings.iter().filter_map(ours).collect();
+        if !seen.is_empty() {
+            let torpedoes = seen.iter().filter(|p| p.munition.role == Role::Torpedo);
+            let torpedoes = torpedoes.count() as u32;
+            events.push(GameEvent::MissileWarning(Warning {
+                missiles: seen.len() as u32 - torpedoes,
+                torpedoes,
+                launch: seen.iter().any(|p| p.is_boosting()),
+            }));
+        }
         let asked = self.fire.requests.iter().filter(|r| r.side == Side::Ally);
         if let Some(request) = asked.max_by_key(|request| request.id)
             && request.id > self.announced
@@ -252,6 +314,7 @@ pub mod tests {
     use glam::Vec2;
 
     use super::*;
+    use crate::combat::fire_control::Answer;
     use crate::data::Catalog;
     use crate::fleet::{Group, When};
     use crate::orders::Order;
@@ -262,6 +325,7 @@ pub mod tests {
         wave_length: 10.0,
         wave_height: 0.1,
         time: 0.0,
+        ripples: &[],
     };
 
     /// `count` destroyers on each side, this many metres apart.
@@ -409,20 +473,43 @@ pub mod tests {
     }
 
     #[test]
-    fn incoming_missiles_raise_an_urgent_request() {
+    fn the_commander_decides_when_to_prepare_an_intercept() {
         let mut game = Game::new(duel(30_000.0), 2);
         order(&mut game.fleet, 0, "radar active");
-        let mut urgent = false;
+        let alert = |game: &Game| {
+            let mut alerts = game.battle.fire.alerts.iter();
+            alerts.find(|alert| alert.side == Side::Ally).cloned()
+        };
+        let mut warned = false;
         for _ in 0..240 * 30 {
-            let events = game.step();
-            urgent |= events.contains(&GameEvent::FireRequested { urgent: true });
-            if urgent {
+            for event in game.step() {
+                if let GameEvent::MissileWarning(warning) = event {
+                    assert!(warning.missiles > 0 && warning.torpedoes == 0);
+                    warned = true;
+                }
+            }
+            if warned && alert(&game).is_some() {
                 break;
             }
         }
-        assert!(urgent, "the enemy hears our radar and attacks");
+        assert!(warned, "the enemy hears our radar and attacks");
+        game.run(5.0);
+        assert_eq!(alert(&game).unwrap().answer, Answer::Undecided);
+        assert!(game.ask().is_none(), "nobody asked for a plan");
+        game.battle.fire.wait(0);
+        game.run(1.0);
+        assert!(game.ask().is_none());
+
+        game.battle.fire.prepare(0);
+        let mut urgent = false;
+        for _ in 0..5 * 30 {
+            urgent |= game
+                .step()
+                .contains(&GameEvent::FireRequested { urgent: true });
+        }
+        assert!(urgent);
         let request = game.ask().unwrap();
-        assert!(request.time_left.unwrap() > 20.0);
+        assert!(request.time_left.unwrap() > 15.0);
         let before = game.rounds(0, "essm");
         let plan = request.options[0].clone();
         assert_eq!((plan.munition.id.as_str(), plan.count), ("essm", 2));
@@ -533,6 +620,7 @@ pub mod tests {
         missiles.launch(Side::Enemy, 2, munition, from, Vec3::Y, target, random);
         for _ in 0..120 * 30 {
             game.step();
+            game.battle.fire.prepare(1);
             if let Some(request) = game.ask() {
                 assert!(matches!(request.purpose, Purpose::Defence { .. }));
                 assert_eq!(request.group, 1, "the supply ship can't do anything");

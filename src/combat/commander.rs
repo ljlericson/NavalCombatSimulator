@@ -8,7 +8,7 @@
 
 use glam::Vec2;
 
-use crate::combat::fire_control::{FireControl, Plan, Purpose, Request, available};
+use crate::combat::fire_control::{Answer, FireControl, Plan, Purpose, Request, available};
 use crate::combat::projectiles::{Projectiles, Target};
 use crate::combat::random::Random;
 use crate::combat::scenario::{Goal, Scenario};
@@ -21,6 +21,8 @@ use crate::orders::{Order, RadarMode};
 /// Seconds between decisions, and until a request is answered.
 const THINK: f32 = 3.0;
 const REACTION: f32 = 5.0;
+/// The same for defence, on top of the time that ships need to prepare it.
+const QUICK_REACTION: f32 = 2.0;
 /// Seconds to wait for the result of an attack before the next one.
 const PATIENCE: f32 = 420.0;
 /// Seconds that the radar stays on after a missile warning.
@@ -143,14 +145,16 @@ impl Commander {
             .resize(fleet.groups.len(), GroupState::default());
         self.answer_requests(fleet, picture, fire, projectiles);
         for group in 0..fleet.groups.len() {
-            if fleet.groups[group].side != self.side || fleet.groups[group].members.is_empty() {
+            let state = &fleet.groups[group];
+            let obeys = state.side == self.side && state.role.is_naval();
+            if !obeys || state.members.is_empty() {
                 continue;
             }
             let center = fleet.center(group).unwrap_or_default();
             let missiles = missiles_left(fleet, group);
             let charge = self.charge(fleet, group, scenario);
-            let hunting = self.hunts_supplies(scenario);
-            let is_prey = |c: &Contact| hunting && c.class == Some(ShipClass::Supply);
+            let hunting = self.prey(scenario);
+            let is_prey = |c: &Contact| hunting.is_some() && c.class == hunting;
             let armed = is_armed(fleet, group);
             let situation = Situation {
                 has_objective: self.objective(fleet, group, scenario).is_some(),
@@ -180,15 +184,16 @@ impl Commander {
         }
     }
 
-    /// Does this side win by sinking supply ships?
-    fn hunts_supplies(&self, scenario: &Scenario) -> bool {
-        scenario.battle.goals.iter().any(|goal| {
-            let only = match &goal.goal {
+    /// The kind of defenceless ship that this side wins by sinking, if any.
+    fn prey(&self, scenario: &Scenario) -> Option<ShipClass> {
+        let goals = scenario.battle.goals.iter();
+        goals
+            .filter(|goal| goal.side == self.side)
+            .find_map(|goal| match &goal.goal {
                 Goal::Destroy { only, .. } => *only,
                 _ => None,
-            };
-            goal.side == self.side && only == Some(ShipClass::Supply)
-        })
+            })
+            .filter(|class| matches!(class, ShipClass::Supply | ShipClass::Cargo))
     }
 
     /// The group with supply ships that this group should stay with. Every
@@ -359,7 +364,7 @@ impl Commander {
         fleet: &mut Fleet,
         picture: &Picture,
         projectiles: &Projectiles,
-        hunting: bool,
+        hunting: Option<ShipClass>,
     ) {
         if fleet.groups[group].attack.is_some() {
             return;
@@ -416,12 +421,21 @@ impl Commander {
         fire: &mut FireControl,
         projectiles: &Projectiles,
     ) {
+        let alarmed: Vec<usize> = fire
+            .alerts
+            .iter()
+            .filter(|alert| alert.side == self.side && alert.answer == Answer::Undecided)
+            .map(|alert| alert.group)
+            .collect();
+        for group in alarmed {
+            fire.prepare(group);
+        }
         let due: Vec<(u32, Plan)> = fire
             .requests
             .iter()
             .filter(|request| request.side == self.side)
             .filter(|request| match request.purpose {
-                Purpose::Defence { .. } => request.age > REACTION,
+                Purpose::Defence { .. } => request.age > QUICK_REACTION,
                 Purpose::Attack { .. } => request.age > REACTION * 2.0,
             })
             .map(|request| (request.id, choose_plan(request)))
@@ -459,12 +473,12 @@ fn is_armed(fleet: &Fleet, group: usize) -> bool {
 }
 
 /// How far away a contact is. Prey seems closer than it is.
-fn attraction(contact: &Contact, from: Vec2, hunting: bool) -> f32 {
-    let prey = hunting && contact.class == Some(ShipClass::Supply);
+fn attraction(contact: &Contact, from: Vec2, hunting: Option<ShipClass>) -> f32 {
+    let prey = hunting.is_some() && contact.class == hunting;
     contact.position.distance(from) * if prey { APPETITE } else { 1.0 }
 }
 
-fn nearest_contact(picture: &Picture, from: Vec2, hunting: bool) -> Option<&Contact> {
+fn nearest_contact(picture: &Picture, from: Vec2, hunting: Option<ShipClass>) -> Option<&Contact> {
     picture.contacts.iter().min_by(|a, b| {
         let distance = |contact: &Contact| attraction(contact, from, hunting);
         distance(a).total_cmp(&distance(b))

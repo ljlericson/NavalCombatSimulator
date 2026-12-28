@@ -10,11 +10,11 @@ use glam::Vec2;
 
 use crate::combat::weapons::Role;
 use crate::combat_ui::{describe_contact, draw_marks};
-use crate::data::{Catalog, Level, Side, limits};
+use crate::data::{Catalog, GroupRole, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
 use crate::events::GameEvent;
 use crate::fleet::When;
-use crate::orders::{EXAMPLES, Order, RadarMode};
+use crate::orders::{Order, RadarMode};
 use crate::scene::{ObjectId, Scene};
 use crate::ship::{KNOT, Ship};
 use crate::world_ui::{
@@ -35,8 +35,7 @@ pub struct Command {
     timing: Timing,
     kilometres: f32,
     knots: f32,
-    /// An order in words, and what is wrong with it.
-    text: String,
+    /// Why the last order wasn't accepted.
     error: Option<String>,
     messages: Vec<Message>,
     /// Kept while the camera turns, because changing it would show the cursor.
@@ -79,7 +78,6 @@ impl Command {
             timing: Timing::Now,
             kilometres: 1.0,
             knots: 20.0,
-            text: String::new(),
             error: None,
             messages: Vec::new(),
             cursor: egui::CursorIcon::Default,
@@ -119,7 +117,10 @@ impl Command {
         if self.selected_group().is_none() {
             let nearest = (0..scene.fleet.groups.len())
                 .filter(|&group| scene.may_command(group))
-                .filter(|&group| scene.fleet.groups[group].side == Side::Ally)
+                .filter(|&group| {
+                    let group = &scene.fleet.groups[group];
+                    group.side == Side::Ally && group.role == GroupRole::Naval
+                })
                 .filter_map(|group| Some((group, scene.fleet.center(group)?.distance(place))))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((group, _)) = nearest {
@@ -289,7 +290,8 @@ impl Command {
             (!scene.is_own(ship)).then_some(known.id)
         });
         let ship = view.ship_at(pointer, scene);
-        let ship = ship.filter(|&ship| scene.is_own(ship) && contact.is_none());
+        let ship = ship
+            .filter(|&ship| (scene.is_own(ship) || scene.is_merchant(ship)) && contact.is_none());
         if ship.is_some() || contact.is_some() {
             self.cursor = egui::CursorIcon::PointingHand;
             context.set_cursor_icon(self.cursor);
@@ -308,6 +310,7 @@ impl Command {
             return;
         };
         let group = scene.fleet.group_of(ship);
+        let group = group.filter(|&group| scene.may_command(group));
         let ship = scene.fleet.ships[ship].placement;
         match &mut self.selected {
             _ if double && group.is_some() => self.selected = Selected::Group(group.unwrap_or(0)),
@@ -405,9 +408,18 @@ impl Command {
         scene: &mut Scene,
     ) {
         let battle = scene.fleet.has_enemies();
+        let mut takes_orders = true;
         for &ship in ships {
-            ui.strong(ship_name(level, catalog, ship));
-            let sailing = scene.fleet.ships.iter().find(|s| s.placement == ship);
+            let mut sailing = scene.fleet.ships.iter().enumerate();
+            let sailing = sailing.find(|(_, s)| s.placement == ship);
+            if let Some((_, sailing)) = sailing.filter(|(index, _)| scene.is_merchant(*index)) {
+                takes_orders &= !scene.has_fog();
+                ui.strong(sailing.name());
+                ui.weak("Civilian, transponder on");
+            } else {
+                ui.strong(ship_name(level, catalog, ship));
+            }
+            let sailing = sailing.map(|(_, ship)| ship);
             if let Some(ship) = sailing {
                 let knots = ship.speed / KNOT;
                 let heading = ship.heading.to_degrees().rem_euclid(360.0);
@@ -419,6 +431,10 @@ impl Command {
                     weapons(ui, ship);
                 }
             }
+        }
+        if !takes_orders {
+            ui.weak("Merchant ships don't take orders from you.");
+            return;
         }
         ui.separator();
 
@@ -436,7 +452,8 @@ impl Command {
             .selected_text(current)
             .show_ui(ui, |ui| {
                 for group in &level.groups {
-                    if scene.has_fog() && group.side == Side::Enemy {
+                    let ours = group.side == Side::Ally && group.role == GroupRole::Naval;
+                    if scene.has_fog() && !ours {
                         continue;
                     }
                     let is_current = same && first.as_ref() == Some(&group.name);
@@ -649,8 +666,7 @@ impl Command {
         }
     }
 
-    /// Ways to make an order. New kinds of orders get their controls here; until
-    /// then they can be typed.
+    /// Ways to make an order. New kinds of orders get their controls here.
     fn new_order(&mut self, ui: &mut Ui, index: usize, level: &mut Level, scene: &mut Scene) {
         ui.strong("New order");
         ui.horizontal(|ui| {
@@ -733,22 +749,6 @@ impl Command {
             .on_hover_text("Sail around it, and shoot down what is fired at it");
         }
 
-        ui.horizontal(|ui| {
-            let field = egui::TextEdit::singleline(&mut self.text)
-                .hint_text("or type: move 1 km west")
-                .desired_width(PANEL_WIDTH - 60.0);
-            let field = ui.add(field).on_hover_text(EXAMPLES);
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button("Give").clicked() || enter {
-                match self.text.parse() {
-                    Ok(parsed) => {
-                        order = Some(parsed);
-                        self.text.clear();
-                    }
-                    Err(e) => self.error = Some(format!("{e:#}")),
-                }
-            }
-        });
         if let Some(order) = order {
             self.give(index, order, level, scene);
         }
@@ -785,7 +785,7 @@ impl Command {
                 ui.menu_button("Add a ship", |ui| {
                     let mut others = 0;
                     for ship in 0..level.ships.len() {
-                        let hidden = scene.has_fog() && level.side_of(ship) != Some(Side::Ally);
+                        let hidden = scene.has_fog() && !is_ours(level, ship);
                         if hidden || is_member(&level.ships[ship].group) {
                             continue;
                         }
@@ -903,6 +903,13 @@ fn preview_move(
     let back = egui::Rect::from_min_size(at, text.size()).expand(4.0);
     painter.rect_filled(back, 3.0, Color32::from_black_alpha(170));
     painter.galley(at, text, ROUTE_COLOR);
+}
+
+/// Does this ship belong to the player's navy?
+fn is_ours(level: &Level, ship: usize) -> bool {
+    let group = level.ships[ship].group.as_ref();
+    let group = level.groups.iter().find(|g| Some(&g.name) == group);
+    group.is_some_and(|group| group.side == Side::Ally && group.role == GroupRole::Naval)
 }
 
 fn ship_name(level: &Level, catalog: &Catalog, index: usize) -> String {

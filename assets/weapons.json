@@ -75,6 +75,34 @@
       "range": 1500,
       "speed": 1100
     },
+    "12mm": {
+      "name": "12.7 mm rounds",
+      "role": "shell",
+      "range": 1500,
+      "speed": 850,
+      "warhead": 0.01,
+      "spread": 0.012
+    },
+    "rocket": {
+      "name": "Rocket-propelled grenades",
+      "role": "shell",
+      "range": 500,
+      "speed": 200,
+      "warhead": 2,
+      "spread": 0.02
+    },
+    "light_missile": {
+      "name": "Light anti-ship missile",
+      "role": "anti_ship",
+      "range": 20000,
+      "min_range": 1500,
+      "speed": 260,
+      "altitude": 6,
+      "warhead": 30,
+      "seeker_range": 7000,
+      "hit_chance": 0.75,
+      "seeker": "radar"
+    },
     "chaff": {
       "name": "Chaff",
       "role": "decoy",
@@ -149,6 +177,30 @@
       "rate": 12,
       "accepts": [
         "mk46"
+      ]
+    },
+    "machine_gun": {
+      "name": "Heavy machine gun",
+      "kind": "gun",
+      "rate": 400,
+      "accepts": [
+        "12mm"
+      ]
+    },
+    "rocket_launcher": {
+      "name": "Rocket launcher",
+      "kind": "gun",
+      "rate": 6,
+      "accepts": [
+        "rocket"
+      ]
+    },
+    "light_launcher": {
+      "name": "Light missile launcher",
+      "kind": "launcher",
+      "rate": 6,
+      "accepts": [
+        "light_missile"
       ]
     },
     "mk36": {

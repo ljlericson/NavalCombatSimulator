@@ -6,13 +6,14 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Ve
 use glam::Vec2;
 
 use crate::combat::sensors::{self, Contact, Source};
+use crate::combat_ui::{contact_color, merchant_color};
 use crate::command::Command;
 use crate::data::{Level, Side};
 use crate::navigation::Seabed;
 use crate::scene::Scene;
 use crate::ship::Ship;
 use crate::taskforce::Area;
-use crate::world_ui::{ENEMY_COLOR, OWN_COLOR, ROUTE_COLOR, SELECTED_COLOR};
+use crate::world_ui::{ENEMY_COLOR, HARMLESS_COLOR, OWN_COLOR, ROUTE_COLOR, SELECTED_COLOR};
 
 /// Width and height on the screen, in points.
 const SIZE: f32 = 300.0;
@@ -27,6 +28,8 @@ const LEADER: f32 = 180.0;
 const INTEL_LIFE: f32 = 3600.0;
 /// How far from a contact a click may be, in points.
 const CLICK_RADIUS: f32 = 12.0;
+/// Names of merchant ships are only shown when zoomed in this far, in metres.
+const NAMES_RANGE: f32 = 30_000.0;
 
 const BACKGROUND: Color32 = Color32::from_rgb(6, 18, 20);
 const LINES: Color32 = Color32::from_rgb(38, 78, 74);
@@ -202,7 +205,9 @@ impl RadarScope {
             }
             let side = scene.fleet.side_of(index);
             let color = match side {
+                _ if scene.is_merchant(index) => continue,
                 Some(Side::Enemy) => ENEMY_COLOR.gamma_multiply(0.6), // revealed
+                Some(Side::Neutral) => HARMLESS_COLOR.gamma_multiply(0.6),
                 _ if group.is_some_and(|g| g.members.contains(&index)) => SELECTED_COLOR,
                 _ => OWN_COLOR,
             };
@@ -216,25 +221,40 @@ impl RadarScope {
             ship_mark(painter, map, ship, color);
         }
 
-        // Ships close to each other share one label, or none could be read.
-        let mut labels: Vec<(Pos2, String, bool)> = Vec::new();
-        for contact in &scene.battle.picture(Side::Ally).contacts {
-            let selected = command.contact() == Some(contact.id);
-            let at = contact_mark(painter, map, contact, selected);
-            match labels.iter_mut().find(|label| label.0.distance(at) < 12.0) {
-                Some((_, text, any_selected)) => {
-                    *text += &format!(" {}", contact.id);
-                    *any_selected |= selected;
-                }
-                None => labels.push((at, contact.id.to_string(), selected)),
+        // Merchant ships tell everybody who and where they are.
+        for (index, ship) in scene.fleet.ships.iter().enumerate() {
+            if ship.damage.is_lost() || !scene.is_merchant(index) {
+                continue;
+            }
+            let color = merchant_color(ship);
+            ship_mark(painter, map, ship, color.gamma_multiply(0.8));
+            if self.range < NAMES_RANGE {
+                label(painter, map.to_screen(ship.position), &ship.name(), color);
             }
         }
-        for (at, text, selected) in labels {
+
+        // Ships close to each other share one label, or none could be read.
+        let mut labels: Vec<(Pos2, String, Color32)> = Vec::new();
+        for contact in &scene.battle.picture(Side::Ally).contacts {
+            let selected = command.contact() == Some(contact.id);
             let color = if selected {
                 SELECTED_COLOR
             } else {
-                ENEMY_COLOR
+                contact_color(contact, scene)
             };
+            let at = contact_mark(painter, map, contact, color);
+            match labels.iter_mut().find(|label| label.0.distance(at) < 12.0) {
+                Some((_, text, shared)) => {
+                    *text += &format!(" {}", contact.id);
+                    // The most important one counts.
+                    if [SELECTED_COLOR, ENEMY_COLOR].contains(&color) && *shared != SELECTED_COLOR {
+                        *shared = color;
+                    }
+                }
+                None => labels.push((at, contact.id.to_string(), color)),
+            }
+        }
+        for (at, text, color) in labels {
             label(painter, at, &text, color);
         }
         for missile in &scene.battle.projectiles.flying {
@@ -243,7 +263,7 @@ impl RadarScope {
             }
             let color = match missile.side {
                 Side::Ally => OWN_COLOR,
-                Side::Enemy => ENEMY_COLOR,
+                Side::Enemy | Side::Neutral => ENEMY_COLOR,
             };
             let at = map.to_screen(missile.flat());
             let velocity = Vec2::new(missile.velocity.x, missile.velocity.z);
@@ -316,6 +336,16 @@ fn click(
         .min_by(|a, b| a.1.total_cmp(&b.1));
     if let Some((group, _)) = nearest {
         command.select_group(group);
+        return;
+    }
+    let ships = scene.fleet.ships.iter().enumerate();
+    let nearest = ships
+        .filter(|(index, ship)| scene.is_merchant(*index) && !ship.damage.is_lost())
+        .map(|(_, ship)| (ship.placement, map.to_screen(ship.position).distance(at)))
+        .filter(|(_, distance)| *distance < CLICK_RADIUS)
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if let Some((ship, _)) = nearest {
+        command.select_ship(ship);
     }
 }
 
@@ -384,13 +414,8 @@ fn ship_mark(painter: &egui::Painter, map: Map, ship: &Ship, color: Color32) {
     painter.add(egui::Shape::convex_polygon(corners, color, Stroke::NONE));
 }
 
-fn contact_mark(painter: &egui::Painter, map: Map, contact: &Contact, selected: bool) -> Pos2 {
+fn contact_mark(painter: &egui::Painter, map: Map, contact: &Contact, color: Color32) -> Pos2 {
     let at = map.to_screen(contact.position);
-    let color = if selected {
-        SELECTED_COLOR
-    } else {
-        ENEMY_COLOR
-    };
     // Old news fades.
     let color = color.gamma_multiply((1.0 - contact.age / 900.0).clamp(0.45, 1.0));
     let error = contact.error / map.scale;

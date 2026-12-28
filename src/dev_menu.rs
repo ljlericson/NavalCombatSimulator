@@ -8,8 +8,8 @@ use glam::Vec2;
 use crate::combat::scenario::{BattleDef, Escort, Goal, GoalDef, Intel, Mode, TaskForceDef, Zone};
 use crate::command::Command;
 use crate::data::{
-    self, Catalog, LandPlacement, Level, ShipClass, ShipPlacement, Side, level_names, level_path,
-    limits, slug,
+    self, Catalog, GroupRole, LandPlacement, Level, ShipClass, ShipPlacement, Side, level_names,
+    level_path, limits, slug,
 };
 use crate::orders::RadarMode;
 use crate::scene::Scene;
@@ -152,7 +152,8 @@ impl DevMenu {
                 egui::CollapsingHeader::new("Camera")
                     .default_open(true)
                     .show(ui, |ui| self.camera_section(ui, scene));
-                egui::CollapsingHeader::new("Graphics").show(ui, |ui| self.graphics_section(ui));
+                egui::CollapsingHeader::new("Graphics and sound")
+                    .show(ui, |ui| self.graphics_section(ui));
                 ui.separator();
                 let rate = 1.0 / frame_seconds.max(0.0001);
                 ui.weak(format!("{rate:.0} frames per second. F1 hides this menu."));
@@ -387,6 +388,19 @@ impl DevMenu {
             let text = format!("{} ({ships})", group.name);
             ui.horizontal(|ui| {
                 side(ui, ("side", index), &mut group.side);
+                ComboBox::from_id_salt(("role", index))
+                    .width(60.0)
+                    .selected_text(group.role.name())
+                    .show_ui(ui, |ui| {
+                        for role in GroupRole::ALL {
+                            ui.selectable_value(&mut group.role, role, role.name());
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "Merchants and fishing vessels sail by themselves. Fishing vessels on \
+                         the enemy's side are raiders in disguise.",
+                    );
                 let mut silent = group.radar == RadarMode::Passive;
                 ui.checkbox(&mut silent, "Silent")
                     .on_hover_text("Starts with its radars switched off");
@@ -515,7 +529,7 @@ impl DevMenu {
             ui.push_id(("goal", index), |ui| {
                 ui.horizontal(|ui| {
                     side(ui, "side", &mut goal.side);
-                    ui.add(egui::Label::new(goal.goal.describe()).truncate());
+                    ui.add(egui::Label::new(goal.describe()).truncate());
                     if ui.small_button("×").clicked() {
                         remove = Some(index);
                     }
@@ -555,6 +569,7 @@ impl DevMenu {
                     },
                 ),
                 ("Hold out", Goal::Survive { minutes: 120.0 }),
+                ("The opponent sinks innocents", Goal::Innocents { count: 1 }),
             ];
             for (name, goal) in kinds {
                 if ui.button(name).clicked() {
@@ -629,7 +644,8 @@ impl DevMenu {
         );
         ui.add(Slider::new(&mut graphics.cloud_steps, Graphics::CLOUD_STEPS).text("Cloud quality"));
         ui.checkbox(&mut graphics.vsync, "V-Sync");
-        if ui.button("Reset graphics").clicked() {
+        ui.add(Slider::new(&mut graphics.volume, 0.0..=1.0).text("Alarm volume"));
+        if ui.button("Reset these").clicked() {
             *graphics = Graphics::default();
         }
     }
@@ -724,12 +740,13 @@ fn side(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, side: &mut Side
     let name = |side| match side {
         Side::Ally => "Ally",
         Side::Enemy => "Enemy",
+        Side::Neutral => "Neutral",
     };
     ComboBox::from_id_salt(id)
         .width(60.0)
         .selected_text(name(*side))
         .show_ui(ui, |ui| {
-            for option in [Side::Ally, Side::Enemy] {
+            for option in [Side::Ally, Side::Enemy, Side::Neutral] {
                 ui.selectable_value(side, option, name(option));
             }
         });
@@ -811,7 +828,7 @@ fn edit_goal(ui: &mut Ui, goal: &mut Goal, zones: &[String], groups: &[String]) 
         ComboBox::from_id_salt("class")
             .selected_text(name(*only))
             .show_ui(ui, |ui| {
-                for option in [None, Some(ShipClass::Warship), Some(ShipClass::Supply)] {
+                for option in std::iter::once(None).chain(ShipClass::ALL.map(Some)) {
                     ui.selectable_value(only, option, name(option));
                 }
             });
@@ -843,6 +860,10 @@ fn edit_goal(ui: &mut Ui, goal: &mut Goal, zones: &[String], groups: &[String]) 
             pick_zone(ui, zone);
         }
         Goal::Survive { minutes } => time(ui, minutes),
+        Goal::Innocents { count } => {
+            ui.add(DragValue::new(count).range(1..=20));
+            ui.label("neutral vessels sunk by the other side");
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Graphics settings. These belong to the computer rather than to a level, so
+//! Settings for graphics and sound. These belong to the computer rather than to a level, so
 //! they have their own file, which is not part of the repository.
 
 use std::{fs, path::Path};
@@ -20,6 +20,8 @@ pub struct Graphics {
     pub cloud_steps: u32,
     /// Wait for the screen. Turning it off shows how fast the game could run.
     pub vsync: bool,
+    /// Of the alarms, 0 to 1.
+    pub volume: f32,
 }
 
 impl Default for Graphics {
@@ -29,6 +31,7 @@ impl Default for Graphics {
             terrain_detail: 1.0,
             cloud_steps: 64,
             vsync: true,
+            volume: 0.5,
         }
     }
 }
@@ -61,6 +64,7 @@ impl Graphics {
         };
         self.tree_distance = limit(self.tree_distance, Self::TREE_DISTANCE);
         self.terrain_detail = limit(self.terrain_detail, Self::TERRAIN_DETAIL);
+        self.volume = limit(self.volume, 0.0..=1.0);
         self.cloud_steps = self
             .cloud_steps
             .clamp(*Self::CLOUD_STEPS.start(), *Self::CLOUD_STEPS.end());

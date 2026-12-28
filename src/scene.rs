@@ -8,7 +8,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use crate::camera::Camera;
 use crate::combat::Battle;
 use crate::combat::scenario::BattleDef;
-use crate::data::{Catalog, Level, Side};
+use crate::data::{Catalog, GroupRole, Level, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
 use crate::fleet::Fleet;
@@ -27,6 +27,8 @@ const FURTHEST: f32 = 60_000.0;
 /// During a battle, the camera stays this close to the player's ships.
 const TETHER: f32 = 1500.0;
 const HIGHEST: f32 = 900.0;
+/// How close to the camera spray is worth the trouble.
+const SPRAY_RANGE: f32 = 2500.0;
 
 /// Identifies an object for as long as the scene exists. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -185,13 +187,27 @@ impl Scene {
 
     /// Ships that the player may see and command.
     pub fn is_own(&self, ship: usize) -> bool {
-        !self.has_fog() || self.fleet.side_of(ship) != Some(Side::Enemy)
+        let group = self.fleet.group_of(ship);
+        !self.has_fog() || group.is_none_or(|group| self.may_command(group))
+    }
+
+    /// A merchant ship that the player can always see, but not command.
+    pub fn is_merchant(&self, ship: usize) -> bool {
+        self.fleet.has_transponder(ship)
+            && (!self.has_fog() || self.fleet.side_of(ship) == Some(Side::Ally))
+    }
+
+    /// Are there neutral vessels, so that not every contact is an enemy?
+    pub fn has_bystanders(&self) -> bool {
+        self.fleet.groups.iter().any(|g| g.side == Side::Neutral)
     }
 
     /// Can the player give orders to this group?
     pub fn may_command(&self, group: usize) -> bool {
         let group = self.fleet.groups.get(group);
-        group.is_some_and(|group| !self.has_fog() || group.side == Side::Ally)
+        group.is_some_and(|group| {
+            !self.has_fog() || (group.side == Side::Ally && group.role == GroupRole::Naval)
+        })
     }
 
     /// The player's ship closest to the camera.
@@ -199,6 +215,7 @@ impl Scene {
         let camera = Vec2::new(self.camera.position.x, self.camera.position.z);
         (0..self.fleet.ships.len())
             .filter(|&ship| self.fleet.side_of(ship) == Some(Side::Ally))
+            .filter(|&ship| self.fleet.role_of(ship) == Some(GroupRole::Naval))
             .min_by(|&a, &b| {
                 let distance = |i: usize| self.fleet.ships[i].position.distance_squared(camera);
                 distance(a).total_cmp(&distance(b))
@@ -323,9 +340,12 @@ impl Scene {
         for _ in 0..steps as usize {
             let step = elapsed / steps;
             self.environment.update(step);
-            let sea = Sea::now(&self.environment);
+            let sea = Sea::now(&self.environment, &self.battle.effects.ripples);
             for (group, order) in self.fleet.update(step, &mut self.seabed, &sea) {
                 self.events.push(GameEvent::OrderFinished { group, order });
+            }
+            if self.time_scale <= 5.0 {
+                self.spray(step);
             }
             let visibility = self.environment.haze_distance;
             let events = self
@@ -335,9 +355,11 @@ impl Scene {
             for event in events {
                 needs_player |= matches!(
                     event,
-                    GameEvent::FireRequested { .. } | GameEvent::BattleOver { .. }
+                    GameEvent::MissileWarning(_)
+                        | GameEvent::FireRequested { .. }
+                        | GameEvent::BattleOver { .. }
                 );
-                if event == (GameEvent::FireRequested { urgent: true }) && self.pause_on_alert {
+                if matches!(event, GameEvent::MissileWarning(_)) && self.pause_on_alert {
                     self.paused = true;
                 }
                 self.events.push(event);
@@ -348,6 +370,16 @@ impl Scene {
             }
         }
         self.place_ships();
+    }
+
+    /// What the bows of the ships near the camera throw up.
+    fn spray(&mut self, dt: f32) {
+        let camera = Vec2::new(self.camera.position.x, self.camera.position.z);
+        for ship in &self.fleet.ships {
+            if !ship.damage.is_lost() && ship.position.distance(camera) < SPRAY_RANGE {
+                self.battle.effects.bow_spray(ship, dt);
+            }
+        }
     }
 
     /// Show every ship where it is now.
@@ -392,7 +424,7 @@ mod tests {
             displacement: 8000.0,
             class: Default::default(),
         };
-        let sea = Sea::now(&scene.environment);
+        let sea = Sea::now(&scene.environment, &[]);
         (Ship::new(hull, 0, Vec2::ZERO, 0.0, &sea), object())
     }
 

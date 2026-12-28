@@ -1,5 +1,5 @@
-//! Orders for naval groups. They are written as plain text, both in level files
-//! and in the developer menu: "move 1 km west", "speed 20 knots", "stop".
+//! Orders for naval groups. Level files contain them as plain text: "move 1 km
+//! west", "speed 20 knots", "stop".
 //!
 //! To add a kind of order, such as launching aircraft:
 //! 1. add it to `Order`, and to `Display` and `FromStr` below;
@@ -7,8 +7,8 @@
 //! 3. say what it does in `Fleet::begin`, and when it is finished in
 //!    `Fleet::is_finished`.
 //!
-//! It can then be typed, queued and saved. For a button of its own, add that to
-//! `Command::new_order`; `Fleet::cancel` breaks it off.
+//! It can then be queued and saved. Its button goes into `Command::new_order`;
+//! `Fleet::cancel` breaks it off.
 
 use std::{fmt, str::FromStr};
 
@@ -70,7 +70,8 @@ pub enum Department {
     Sensors,
 }
 
-pub const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, escort group 2, chaff screen";
+/// For whoever writes a level.
+const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, escort group 2, chaff screen";
 
 const DIRECTIONS: [(&str, &str); 8] = [
     ("north", "n"),

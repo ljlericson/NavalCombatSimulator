@@ -11,6 +11,10 @@ use crate::scene::{Ray, Scene};
 pub const ROUTE_COLOR: Color32 = Color32::from_rgb(120, 220, 255);
 pub const OWN_COLOR: Color32 = Color32::from_rgb(110, 190, 255);
 pub const ENEMY_COLOR: Color32 = Color32::from_rgb(255, 95, 80);
+/// A contact that could be anybody.
+pub const UNKNOWN_COLOR: Color32 = Color32::from_rgb(240, 235, 130);
+pub const HARMLESS_COLOR: Color32 = Color32::from_rgb(120, 220, 130);
+pub const MERCHANT_COLOR: Color32 = Color32::from_rgb(200, 215, 235);
 pub const SELECTED_COLOR: Color32 = Color32::from_rgb(255, 200, 90);
 /// How close to a distant ship a click has to be, in points.
 const CLICK_RADIUS: f32 = 14.0;

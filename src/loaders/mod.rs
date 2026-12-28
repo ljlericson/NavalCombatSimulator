@@ -3,6 +3,7 @@
 mod gltf;
 mod ufbx;
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
@@ -59,10 +60,29 @@ pub fn load(path: &Path) -> anyhow::Result<ModelData> {
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    match extension.as_str() {
+    let data = match extension.as_str() {
         "obj" | "fbx" => ufbx::load(path),
         "gltf" | "glb" => gltf::load(path),
         _ => bail!("unsupported format '{extension}' (expected obj, fbx, gltf, glb, stl or ply)"),
+    }?;
+    Ok(data.merged())
+}
+
+impl ModelData {
+    /// Join meshes with the same material: some models consist of hundreds of
+    /// parts, and drawing each on its own is slow.
+    fn merged(self) -> Self {
+        let mut meshes: Vec<MeshData> = Vec::new();
+        for mesh in self.meshes {
+            let Some(same) = meshes.iter_mut().find(|m| m.material == mesh.material) else {
+                meshes.push(mesh);
+                continue;
+            };
+            let first = same.vertices.len() as u32;
+            same.vertices.extend(mesh.vertices);
+            same.indices.extend(mesh.indices.iter().map(|i| i + first));
+        }
+        Self { meshes, ..self }
     }
 }
 
@@ -105,6 +125,53 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+impl MeshData {
+    /// A coarse version to look at from far away: all corners within a cell of
+    /// this size become one, and triangles that get lost that way are dropped.
+    /// Corners that face in different directions stay apart, or sharp edges
+    /// would be lit as if they were round.
+    pub fn simplified(&self, cell: f32) -> Self {
+        let mut cells: HashMap<([i32; 3], [i8; 3]), u32> = HashMap::new();
+        let mut vertices: Vec<Vertex> = Vec::new();
+        let places: Vec<u32> = self
+            .vertices
+            .iter()
+            .map(|vertex| {
+                let place = vertex.position.map(|p| (p / cell).floor() as i32);
+                let facing = vertex.normal.map(|n| n.round() as i8);
+                *cells.entry((place, facing)).or_insert_with(|| {
+                    vertices.push(*vertex);
+                    vertices.len() as u32 - 1
+                })
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        let mut indices = Vec::new();
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let triangle = triangle.map(|i| places[i as usize]);
+            let [a, b, c] = triangle;
+            // Corners in the same cell but with different normals count as one.
+            let cell_of = |i: u32| {
+                vertices[i as usize]
+                    .position
+                    .map(|p| (p / cell).floor() as i32)
+            };
+            let is_flat =
+                cell_of(a) == cell_of(b) || cell_of(b) == cell_of(c) || cell_of(a) == cell_of(c);
+            let mut sorted = triangle;
+            sorted.sort_unstable();
+            if !is_flat && seen.insert(sorted) {
+                indices.extend(triangle);
+            }
+        }
+        Self {
+            vertices,
+            indices,
+            material: self.material,
+        }
+    }
+}
+
 /// Smooth normals, weighted by triangle area.
 fn generate_normals(vertices: &mut [Vertex], indices: &[u32]) {
     for vertex in vertices.iter_mut() {
@@ -120,5 +187,66 @@ fn generate_normals(vertices: &mut [Vertex], indices: &[u32]) {
     }
     for vertex in vertices {
         vertex.normal = Vec3::from(vertex.normal).normalize_or_zero().to_array();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flat square of `side` by `side` tiles, each a metre wide.
+    fn tiles(side: u32) -> MeshData {
+        let corner = |x: u32, z: u32| Vertex {
+            position: [x as f32 + 0.5, 0.5, z as f32 + 0.5],
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0; 2],
+            color: [1.0; 4],
+        };
+        let row = side + 1;
+        let corners = (0..row * row).map(|i| corner(i % row, i / row));
+        let tiles = (0..side * side).flat_map(|i| {
+            let a = i / side * row + i % side;
+            [a, a + row, a + 1, a + 1, a + row, a + row + 1]
+        });
+        MeshData {
+            vertices: corners.collect(),
+            indices: tiles.collect(),
+            material: 0,
+        }
+    }
+
+    #[test]
+    fn simplified_meshes_keep_their_shape() {
+        let mesh = tiles(40);
+        let simple = mesh.simplified(4.0);
+        assert!(simple.indices.len() * 10 < mesh.indices.len());
+        let area = |mesh: &MeshData| -> f32 {
+            let triangles = mesh.indices.as_chunks::<3>().0.iter();
+            triangles
+                .map(|triangle| {
+                    let [a, b, c] =
+                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+                    let normal = (b - a).cross(c - a);
+                    assert!(normal.y > 0.0, "still faces up");
+                    normal.length() * 0.5
+                })
+                .sum()
+        };
+        assert!((area(&simple) / area(&mesh) - 1.0).abs() < 0.2);
+    }
+
+    #[test]
+    fn meshes_with_the_same_material_are_joined() {
+        let mut other = tiles(3);
+        other.material = 1;
+        let data = ModelData {
+            meshes: vec![tiles(2), other, tiles(4)],
+            ..ModelData::default()
+        };
+        let joined = data.merged().meshes;
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].indices.len(), (4 + 16) * 6);
+        let last = *joined[0].indices.iter().max().unwrap() as usize;
+        assert_eq!(last, joined[0].vertices.len() - 1);
     }
 }

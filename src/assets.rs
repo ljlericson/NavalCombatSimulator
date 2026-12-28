@@ -56,7 +56,7 @@ impl Assets {
 
         let mut problems = Vec::new();
         let environment = Environment::new(level, scene.environment.time);
-        let sea = Sea::now(&environment);
+        let sea = Sea::now(&environment, &[]);
         let mut contents = Contents::default();
         for (index, placement) in ships.iter().enumerate() {
             let model = self
@@ -110,6 +110,7 @@ impl Assets {
                 scene.fleet.give(index, *order, When::Later);
             }
         }
+        scene.fleet.start_merchants();
         scene.start_battle(level.battle.as_ref());
         problems
     }

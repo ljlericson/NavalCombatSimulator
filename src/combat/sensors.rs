@@ -8,7 +8,7 @@ use crate::combat::decoys::Decoys;
 use crate::combat::projectiles::Projectile;
 use crate::combat::random::Random;
 use crate::combat::weapons::Role;
-use crate::data::{ShipClass, Side};
+use crate::data::{GroupRole, ShipClass, Side};
 use crate::fleet::Fleet;
 use crate::navigation::Seabed;
 use crate::ship::Ship;
@@ -26,9 +26,15 @@ const BEARING_ERROR: f32 = 0.02;
 const LOOKOUT: f32 = 0.6;
 /// Metres at which lookouts see a missile, and sonar hears a torpedo.
 const MISSILE_IN_SIGHT: f32 = 7000.0;
+/// The flame of a booster and its column of smoke can be seen from this far.
+const LAUNCH_IN_SIGHT: f32 = 20_000.0;
 const TORPEDO_HEARD: f32 = 5000.0;
 /// Metres within which the echo shows what kind of ship it is.
 const RECOGNISED: f32 = 20_000.0;
+/// Metres from which a close look shows what is on the deck of a fishing vessel,
+/// and seconds that it takes.
+pub const INSPECTION_RANGE: f32 = 3000.0;
+const INSPECTION_TIME: f32 = 10.0;
 /// Metres per second by which a contact may have moved while unseen.
 const DRIFT: f32 = 12.0;
 /// Contacts with a larger error than this are given up. Has to be more than the
@@ -42,6 +48,19 @@ pub enum Source {
     Passive,
     Visual,
     Radar,
+    /// It tells everybody where it is.
+    Transponder,
+}
+
+/// Whether a fishing vessel is what it seems to be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    #[default]
+    Unknown,
+    /// Seen from close by, with nothing but nets on deck.
+    Harmless,
+    /// It carries weapons, or has used them.
+    Hostile,
 }
 
 /// What one side knows about a ship of the other.
@@ -62,6 +81,9 @@ pub struct Contact {
     pub source: Source,
     /// What kind of ship it is, once that has been made out.
     pub class: Option<ShipClass>,
+    pub standing: Standing,
+    /// Seconds that somebody has been looking at it from close by.
+    inspected: f32,
     /// Which way the guess is wrong. Length up to 1.
     bias: Vec2,
 }
@@ -73,10 +95,19 @@ pub struct Picture {
     last_id: u32,
 }
 
+/// What a look around brought to light. The numbers are the ids of contacts.
+#[derive(Default)]
+pub struct News {
+    pub found: Vec<u32>,
+    pub identified: Vec<(u32, Standing)>,
+}
+
 struct Observation {
     source: Source,
     error: f32,
     recognised: bool,
+    /// From so close that weapons on deck can't be missed.
+    close: bool,
 }
 
 impl Picture {
@@ -88,8 +119,7 @@ impl Picture {
         self.contacts.iter().find(|contact| contact.ship == ship)
     }
 
-    /// Look around. `dt` is the time since the last look. Returns the ids of
-    /// new contacts.
+    /// Look around. `dt` is the time since the last look.
     #[allow(clippy::too_many_arguments, reason = "all of it limits the view")]
     pub fn update(
         &mut self,
@@ -100,15 +130,15 @@ impl Picture {
         decoys: &Decoys,
         visibility: f32,
         random: &mut Random,
-    ) -> Vec<u32> {
-        let mut new = Vec::new();
+    ) -> News {
+        let mut news = News::default();
         for contact in &mut self.contacts {
             contact.age += dt;
             contact.position += contact.velocity * dt;
             contact.error += DRIFT * dt;
         }
         for (index, ship) in fleet.ships.iter().enumerate() {
-            if fleet.side_of(index) != Some(side.other()) || ship.damage.is_lost() {
+            if !is_of_interest(side, index, fleet) || ship.damage.is_lost() {
                 continue;
             }
             let Some(seen) = observe(side, index, fleet, seabed, decoys, visibility) else {
@@ -119,7 +149,7 @@ impl Picture {
                 Some(contact) => contact,
                 None => {
                     self.last_id += 1;
-                    new.push(self.last_id);
+                    news.found.push(self.last_id);
                     self.contacts.push(Contact {
                         id: self.last_id,
                         ship: index,
@@ -129,6 +159,8 @@ impl Picture {
                         age: 0.0,
                         source: seen.source,
                         class: None,
+                        standing: Standing::Unknown,
+                        inspected: 0.0,
                         bias: Vec2::from_angle(random.range(0.0, 6.28)) * random.range(0.3, 1.0),
                     });
                     self.contacts.last_mut().expect("just added")
@@ -136,6 +168,26 @@ impl Picture {
             };
             if seen.recognised {
                 contact.class = Some(ship.hull.class);
+            }
+            if contact.class == Some(ShipClass::Fishing) && contact.standing == Standing::Unknown {
+                contact.inspected = if seen.close {
+                    contact.inspected + dt
+                } else {
+                    0.0
+                };
+                let is_armed = fleet.side_of(index) == Some(side.other());
+                contact.standing = if ship.unmasked && is_armed {
+                    Standing::Hostile
+                } else if contact.inspected < INSPECTION_TIME {
+                    Standing::Unknown
+                } else if is_armed {
+                    Standing::Hostile
+                } else {
+                    Standing::Harmless
+                };
+                if contact.standing != Standing::Unknown {
+                    news.identified.push((contact.id, contact.standing));
+                }
             }
             if seen.error > contact.error {
                 continue; // what is known already is better
@@ -155,8 +207,25 @@ impl Picture {
             let sunk_in_sight = ship.damage.is_lost() && contact.age < 60.0;
             contact.error < LOST && !sunk_in_sight
         });
-        new
+        news
     }
+}
+
+/// Does `side` keep track of this ship? Its own don't need to be found, and the
+/// enemy doesn't care about fishing vessels.
+fn is_of_interest(side: Side, ship: usize, fleet: &Fleet) -> bool {
+    match fleet.side_of(ship) {
+        Some(Side::Neutral) => side == Side::Ally,
+        other => other == Some(side.other()),
+    }
+}
+
+/// Can the ship tell the commander of `side` what it sees? The crews of merchant
+/// ships only call for help once they are attacked.
+fn is_lookout(side: Side, ship: usize, fleet: &Fleet, unmasked: bool) -> bool {
+    fleet.side_of(ship) == Some(side)
+        && !fleet.ships[ship].damage.is_lost()
+        && (unmasked || fleet.role_of(ship) != Some(GroupRole::Merchant))
 }
 
 /// The best that any ship of `side` can tell about another ship right now.
@@ -171,11 +240,20 @@ fn observe(
     let ship = &fleet.ships[target];
     let top = ship.position.extend(ship.hull.length * 0.15);
     let emits = fleet.radar_on(target);
+    if fleet.has_transponder(target) {
+        return Some(Observation {
+            source: Source::Transponder,
+            error: 10.0,
+            recognised: true,
+            close: false,
+        });
+    }
+    let mut close = false;
     let mut best: Option<Observation> = None;
     // Directions and distances from which its radar is heard.
     let mut heard: Vec<Vec2> = Vec::new();
     for (index, observer) in fleet.ships.iter().enumerate() {
-        if fleet.side_of(index) != Some(side) || observer.damage.is_lost() {
+        if !is_lookout(side, index, fleet, ship.unmasked) {
             continue;
         }
         let way = ship.position - observer.position;
@@ -198,6 +276,7 @@ fn observe(
                     source,
                     error,
                     recognised: recognised || known,
+                    close: false,
                 });
             }
         };
@@ -213,6 +292,7 @@ fn observe(
         }
         if distance < horizon.min(visibility * LOOKOUT) {
             offer(Source::Visual, 50.0 + distance * 0.015, true);
+            close |= distance < INSPECTION_RANGE;
         }
         if emits {
             heard.push(way);
@@ -235,9 +315,10 @@ fn observe(
             // Each type of radar sounds different.
             recognised: true,
             error: crossing.clamp(nearest * BEARING_ERROR, nearest * GUESS),
+            close: false,
         });
     }
-    best
+    best.map(|best| Observation { close, ..best })
 }
 
 /// Does `side` notice this missile or torpedo right now?
@@ -257,6 +338,7 @@ pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seab
         let range = ship.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         let horizon = horizon(height, at.y.max(1.0));
         let seen = distance < MISSILE_IN_SIGHT
+            || (projectile.is_boosting() && distance < LAUNCH_IN_SIGHT)
             || (fleet.radar_on(index) && distance < range)
             // Its seeker is a small radar too.
             || projectile.is_homing();

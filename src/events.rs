@@ -21,6 +21,8 @@ pub enum GameEvent {
     Report {
         text: String,
     },
+    /// The player's side has just noticed missiles or torpedoes.
+    MissileWarning(Warning),
     /// The player's ships want permission to fire. Urgent if it is in defence.
     FireRequested {
         urgent: bool,
@@ -33,6 +35,15 @@ pub enum GameEvent {
         group: usize,
         order: Order,
     },
+}
+
+/// Everything that was noticed in the same moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    pub missiles: u32,
+    pub torpedoes: u32,
+    /// Seen while they were launched, instead of on their way.
+    pub launch: bool,
 }
 
 #[derive(Default)]

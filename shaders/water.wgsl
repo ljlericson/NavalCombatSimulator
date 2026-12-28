@@ -1,9 +1,12 @@
 // The sea: an endless surface found per pixel instead of with a mesh, blended
-// over the finished scene so that submerged parts show through. The
-// waves themselves are in waves.wgsl.
+// over the finished scene so that submerged parts show through. The waves
+// themselves are in waves.wgsl, and what ships and explosions add to them is in
+// sea_map.wgsl.
 
 // Refinement steps when finding where the view ray meets the waves.
-const HIT_STEPS = 3;
+const HIT_STEPS = 6;
+// Ships and explosions don't raise the water by more than this. Metres.
+const HIGHEST_STIR = 8.0;
 
 const WATER_DEEP = vec3f(0.012, 0.075, 0.115);
 const WATER_CREST = vec3f(0.03, 0.17, 0.18);
@@ -13,6 +16,28 @@ const MURKINESS = 0.09;
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> ScreenVertex {
     return screen_triangle(index);
+}
+
+fn random(cell: vec2f) -> f32 {
+    var p = fract(cell * vec2f(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x);
+}
+
+fn smooth_noise(p: vec2f) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let t = f * f * (3.0 - 2.0 * f);
+    let north = mix(random(cell), random(cell + vec2f(1.0, 0.0)), t.x);
+    let south = mix(random(cell + vec2f(0.0, 1.0)), random(cell + vec2f(1.0, 1.0)), t.x);
+    return mix(north, south, t.y);
+}
+
+// 0 to 1, in patches of a few metres. Even where those are too small to see.
+fn foam_pattern(p: vec2f, footprint: f32) -> f32 {
+    let fine = smooth_noise(p * 0.9) * 0.4 + smooth_noise(p * 2.6 + 17.0) * 0.3;
+    let coarse = smooth_noise(p * 0.23 + 5.0) * 0.3;
+    return mix(fine + coarse, 0.5, smoothstep(0.5, 3.0, footprint));
 }
 
 @fragment
@@ -28,7 +53,7 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     }
     let solid = scene_distance(in);
     // The waves can't lift the surface by more than their height.
-    if distance - frame.wave_height / abs(direction.y) > solid {
+    if distance - (frame.wave_height + HIGHEST_STIR) / abs(direction.y) > solid {
         discard;
     }
 
@@ -36,17 +61,40 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     // the waves can't be made out and the search would not settle.
     let relief = saturate(abs(direction.y) * 6.0);
     let footprint = distance * pixel_angle / max(abs(direction.y), 0.02);
+    // The surface is somewhere between these. Without them, the search would jump
+    // back and forth in front of steep waves.
+    let span = (frame.wave_height + HIGHEST_STIR) / abs(direction.y);
+    var nearest = max(distance - span, 0.0);
+    var furthest = distance + span;
     for (var i = 0; i < HIT_STEPS; i++) {
-        let height = waves(camera.xz + direction.xz * distance, footprint).height * relief;
-        distance = max((height - above) / direction.y, 0.0);
+        let place = camera.xz + direction.xz * distance;
+        let height = (waves(place, footprint).height + stirred(place, footprint).r) * relief;
+        let next = (height - above) / direction.y;
+        if (next > distance) == (above > 0.0 || direction.y > 0.0) {
+            nearest = distance;
+        } else {
+            furthest = distance;
+        }
+        // Half a step is enough if a whole one would leave the range.
+        let is_inside = next > nearest && next < furthest;
+        distance = select(clamp((distance + next) * 0.5, nearest, furthest), next, is_inside);
     }
     if distance > solid {
         discard;
     }
 
     let position = camera + direction * distance;
-    let surface = waves(position.xz, footprint);
-    let normal = normalize(vec3f(-surface.slope.x, 1.0, -surface.slope.y));
+    let stir = stirred(position.xz, footprint);
+    if stir.g > 0.6 {
+        discard; // inside a hull
+    }
+    var surface = waves(position.xz, footprint);
+    // Churned water is smooth: it carries the large waves, but no ripples.
+    surface.slope *= 1.0 - 0.55 * saturate(stir.b);
+    surface.roughness *= 1.0 - 0.7 * saturate(stir.b);
+    surface.height += stir.r;
+    let slope = surface.slope + stirred_slope(position.xz, footprint) * max(relief, 0.35);
+    let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let haze = haze_amount(distance);
 
     if above < 0.0 {
@@ -86,7 +134,20 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let depth = min(solid - distance, 1e6);
     let clear = exp(-depth * MURKINESS) * (1.0 - reflectance);
 
-    let color = reflection * reflectance + body * (1.0 - reflectance - clear) + sun * glitter;
-    let opacity = 1.0 - clear * (1.0 - haze);
+    var color = reflection * reflectance + body * (1.0 - reflectance - clear) + sun * glitter;
+    var opacity = 1.0 - clear * (1.0 - haze);
+
+    // Less foam leaves holes instead of getting evenly thinner. The air bubbles
+    // between them make the water paler.
+    let amount = saturate(stir.a);
+    if amount > 0.003 {
+        let pattern = foam_pattern(position.xz, footprint);
+        let foam = amount * smoothstep(0.75 - amount * 0.65, 1.05 - amount * 0.45, pattern + 0.12);
+        let facing_sun = saturate(dot(normal, frame.sun_direction));
+        let foam_light = sun * facing_sun + fill_light(normal);
+        color = mix(color, vec3f(0.10, 0.30, 0.33) * foam_light, amount * 0.35);
+        color = mix(color, vec3f(0.84, 0.89, 0.92) * foam_light, foam * 0.95);
+        opacity = mix(opacity, 1.0, saturate(foam + amount * 0.35));
+    }
     return vec4f(mix(color, SKY_HORIZON * opacity, haze), opacity); // premultiplied
 }

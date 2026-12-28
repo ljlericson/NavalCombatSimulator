@@ -6,9 +6,11 @@ use std::collections::HashMap;
 use egui::{Align2, Color32, ComboBox, DragValue, RichText, Stroke, Ui};
 use glam::Vec2;
 
-use crate::combat::fire_control::{Plan, Purpose, Request};
-use crate::combat::scenario::Scenario;
-use crate::combat::sensors::{Contact, Source};
+use crate::combat::fire_control::{Alert, Answer, Plan, Purpose, Request};
+use crate::combat::projectiles::Projectile;
+use crate::combat::scenario::{Goal, Scenario};
+use crate::combat::sensors::{Contact, INSPECTION_RANGE, Source, Standing};
+use crate::combat::weapons::Role;
 use crate::command::Command;
 use crate::data::{Catalog, Level, ShipClass, Side};
 use crate::dev_menu::{Change, WARNING};
@@ -16,7 +18,10 @@ use crate::events::GameEvent;
 use crate::planning_ui::{Planning, Start};
 use crate::radar_ui::RadarScope;
 use crate::scene::Scene;
-use crate::world_ui::{ENEMY_COLOR, OWN_COLOR, SELECTED_COLOR, Viewport};
+use crate::ship::Ship;
+use crate::world_ui::{
+    ENEMY_COLOR, HARMLESS_COLOR, MERCHANT_COLOR, OWN_COLOR, SELECTED_COLOR, UNKNOWN_COLOR, Viewport,
+};
 
 const REQUEST_WIDTH: f32 = 380.0;
 const SPEEDS: [f32; 4] = [1.0, 5.0, 10.0, 20.0];
@@ -129,6 +134,7 @@ impl BattleUi {
             }
         } else {
             let bottom = status_bar(context, scene);
+            let bottom = show_warning(context, bottom + 8.0, scene);
             self.show_requests(context, bottom + 8.0, scene, command);
         }
         if self.show_result(context, scene) {
@@ -203,6 +209,9 @@ impl BattleUi {
                 let place = place.unwrap_or_default();
                 let text = format!("{}: attack contact {contact}, {place}", group.name);
                 ui.strong(text);
+                if let Some(doubt) = picture.contact(*contact).and_then(|c| doubt(c, scene)) {
+                    ui.colored_label(WARNING, doubt);
+                }
                 None
             }
             Purpose::Defence { threats } => {
@@ -309,7 +318,7 @@ impl BattleUi {
         let mut again = false;
         let title = match winner {
             Side::Ally => "Victory",
-            Side::Enemy => "Defeat",
+            Side::Enemy | Side::Neutral => "Defeat",
         };
         egui::Window::new(title)
             .id(egui::Id::unique("result"))
@@ -321,7 +330,7 @@ impl BattleUi {
                 let decisive = scenario.battle.goals.iter().zip(&scenario.progress);
                 let decisive = decisive
                     .filter(|(goal, progress)| goal.side == winner && **progress >= 0.999)
-                    .map(|(goal, _)| goal.goal.describe())
+                    .map(|(goal, _)| goal.describe())
                     .next();
                 if let Some(goal) = decisive {
                     ui.strong(goal);
@@ -375,11 +384,18 @@ fn show_goals(ui: &mut Ui, scenario: &Scenario) {
     for (goal, progress) in scenario.battle.goals.iter().zip(&scenario.progress) {
         let (who, color) = match goal.side {
             Side::Ally => ("You", OWN_COLOR),
-            Side::Enemy => ("Enemy", ENEMY_COLOR),
+            Side::Enemy | Side::Neutral => ("Enemy", ENEMY_COLOR),
         };
-        let text = format!("{who}: {}", goal.goal.describe());
+        let (text, progress) = match goal.goal {
+            Goal::Innocents { .. } if goal.side == Side::Enemy => {
+                (format!("Defeat if: {}", goal.describe()), *progress)
+            }
+            // Anything else would tell how many of them are left.
+            _ if scenario.is_secret(goal) => ("You: Put every raider out of action".into(), 0.0),
+            _ => (format!("{who}: {}", goal.describe()), *progress),
+        };
         let text = RichText::new(text).size(12.0).color(Color32::WHITE);
-        let bar = egui::ProgressBar::new(*progress)
+        let bar = egui::ProgressBar::new(progress)
             .desired_height(16.0)
             .fill(color.gamma_multiply(0.45))
             .text(text);
@@ -405,12 +421,38 @@ pub fn draw_marks(
     }
 
     let mut taken: Vec<egui::Rect> = Vec::new();
+    // Stacks the names of ships that are close to each other.
+    let mut name = |at: egui::Pos2, text: String, color: Color32| {
+        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), color);
+        let corner = at + egui::vec2(-galley.size().x * 0.5, -12.0 - galley.size().y);
+        let mut place = egui::Rect::from_min_size(corner, galley.size()).expand(2.0);
+        while let Some(other) = taken.iter().find(|other| other.intersects(place)) {
+            place = place.translate(egui::vec2(0.0, other.top() - place.bottom() - 1.0));
+        }
+        painter.rect_filled(place, 3.0, Color32::from_black_alpha(150));
+        painter.galley(place.min + egui::vec2(2.0, 2.0), galley, color);
+        taken.push(place);
+    };
+
+    for (index, ship) in scene.fleet.ships.iter().enumerate() {
+        if ship.damage.is_lost() || !scene.is_merchant(index) {
+            continue;
+        }
+        if let Some(at) = view.mark(ship.position) {
+            let color = merchant_color(ship);
+            let mark = egui::Rect::from_center_size(at, egui::vec2(9.0, 9.0));
+            let stroke = Stroke::new(1.5, color);
+            painter.rect_stroke(mark, 0.0, stroke, egui::StrokeKind::Middle);
+            name(at, ship.name(), color);
+        }
+    }
+
     for contact in &scene.battle.picture(Side::Ally).contacts {
         let is_selected = selected == Some(contact.id);
         let color = if is_selected {
             SELECTED_COLOR
         } else {
-            ENEMY_COLOR
+            contact_color(contact, scene)
         };
         if contact.error > 300.0 && is_selected {
             let stroke = Stroke::new(1.0, color.gamma_multiply(0.7));
@@ -426,16 +468,7 @@ pub fn draw_marks(
         if let Some(from) = from {
             text += &format!("  {:.0} km", contact.position.distance(from) / 1000.0);
         }
-        // Stack the names of ships that are close to each other.
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), color);
-        let corner = at + egui::vec2(-galley.size().x * 0.5, -12.0 - galley.size().y);
-        let mut place = egui::Rect::from_min_size(corner, galley.size()).expand(2.0);
-        while let Some(other) = taken.iter().find(|other| other.intersects(place)) {
-            place = place.translate(egui::vec2(0.0, other.top() - place.bottom() - 1.0));
-        }
-        painter.rect_filled(place, 3.0, Color32::from_black_alpha(150));
-        painter.galley(place.min + egui::vec2(2.0, 2.0), galley, color);
-        taken.push(place);
+        name(at, text, color);
     }
 
     for missile in &scene.battle.projectiles.flying {
@@ -457,10 +490,13 @@ pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
         Source::Passive => "heard".into(),
         Source::Visual => "in sight".into(),
         Source::Radar => "on radar".into(),
+        Source::Transponder => "transponder".into(),
     };
-    let kind = match contact.class {
-        Some(class) => format!("{}, ", class.name(1)),
-        None => String::new(),
+    let kind = match (contact.class, contact.standing) {
+        (Some(ShipClass::Fishing), Standing::Hostile) => "raider, ".into(),
+        (Some(ShipClass::Fishing), Standing::Harmless) => "innocent, ".into(),
+        (Some(class), _) => format!("{}, ", class.name(1)),
+        (None, _) => String::new(),
     };
     format!("{}: {kind}{way}, {how}", contact.id)
 }
@@ -470,8 +506,201 @@ fn kind(contact: &Contact) -> &'static str {
     match contact.class {
         Some(ShipClass::Supply) => "Supply ship",
         Some(ShipClass::Warship) => "Warship",
+        Some(ShipClass::Cargo) => "Cargo ship",
+        Some(ShipClass::Fishing) if contact.standing == Standing::Hostile => "Raider",
+        Some(ShipClass::Fishing) => "Fishing vessel",
         None => "Contact",
     }
+}
+
+/// Red for enemies, green for those who have nothing to do with it.
+pub fn contact_color(contact: &Contact, scene: &Scene) -> Color32 {
+    match (contact.standing, contact.class) {
+        (Standing::Hostile, _) => ENEMY_COLOR,
+        (Standing::Harmless, _) => HARMLESS_COLOR,
+        _ if !scene.has_bystanders() => ENEMY_COLOR,
+        (_, Some(ShipClass::Warship | ShipClass::Supply)) => ENEMY_COLOR,
+        _ => UNKNOWN_COLOR,
+    }
+}
+
+pub fn merchant_color(ship: &Ship) -> Color32 {
+    if ship.damage.is_out_of_action() || ship.damage.hull < 0.98 {
+        WARNING
+    } else {
+        MERCHANT_COLOR
+    }
+}
+
+/// What the commander should think of before firing at this contact.
+fn doubt(contact: &Contact, scene: &Scene) -> Option<String> {
+    let color = contact_color(contact, scene);
+    if color == HARMLESS_COLOR {
+        Some("This is an innocent vessel! Sinking it ends the mission.".into())
+    } else if color == UNKNOWN_COLOR {
+        let range = INSPECTION_RANGE / 1000.0;
+        Some(format!(
+            "Not identified. It may be innocent: get within {range:.0} km to find out."
+        ))
+    } else {
+        None
+    }
+}
+
+/// The alarm: what is coming, from where, and whether to prepare an intercept.
+/// Returns where it ends.
+fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
+    let battle = &scene.battle;
+    let (mut missiles, mut torpedoes) = (Vec::new(), Vec::new());
+    for coming in &battle.projectiles.flying {
+        if coming.side != Side::Ally && coming.is_attack() && coming.is_noticed_by(Side::Ally) {
+            match coming.munition.role {
+                Role::Torpedo => torpedoes.push(coming),
+                Role::Shell => {}
+                _ => missiles.push(coming),
+            }
+        }
+    }
+    if missiles.is_empty() && torpedoes.is_empty() {
+        return top - 8.0;
+    }
+    let own: Vec<Vec2> = (0..scene.fleet.ships.len())
+        .filter(|&ship| scene.fleet.side_of(ship) == Some(Side::Ally))
+        .map(|ship| scene.fleet.ships[ship].position)
+        .collect();
+    // From the ship that is closest to it.
+    let way = |from: Vec2| {
+        let ways = own.iter().map(|ship| from - *ship);
+        ways.min_by(|a, b| a.length().total_cmp(&b.length()))
+    };
+    let closest = |coming: &[&Projectile]| {
+        let ways = coming.iter().filter_map(|c| way(c.flat()));
+        let way = ways.min_by(|a, b| a.length().total_cmp(&b.length()));
+        way.map_or(String::new(), describe_way)
+    };
+
+    let mut lines = Vec::new();
+    let is_covered = |id: u32| battle.fire.is_covered(id, &battle.projectiles);
+    let open = missiles.iter().filter(|m| !is_covered(m.id));
+    let open: Vec<u32> = open.map(|missile| missile.id).collect();
+    if !missiles.is_empty() {
+        let count = missiles.len();
+        let what = if count == 1 { "missile" } else { "missiles" };
+        lines.push(format!("{count} {what}, closest {}", closest(&missiles)));
+    }
+    if !torpedoes.is_empty() {
+        let count = torpedoes.len();
+        let what = if count == 1 { "torpedo" } else { "torpedoes" };
+        lines.push(format!("{count} {what}, closest {}", closest(&torpedoes)));
+    }
+    let title = if open.is_empty() && torpedoes.is_empty() {
+        "INTERCEPT UNDER WAY"
+    } else if missiles.is_empty() {
+        "TORPEDO WARNING"
+    } else if missiles.iter().any(|missile| missile.is_boosting()) {
+        "MISSILE LAUNCH"
+    } else {
+        "INCOMING MISSILES"
+    };
+    let alerts = battle.fire.alerts.iter();
+    let alerts: Vec<Alert> = alerts
+        .filter(|alert| alert.side == Side::Ally && !alert.threats.is_empty())
+        .cloned()
+        .collect();
+    let unanswered = open
+        .iter()
+        .filter(|id| alerts.iter().all(|alert| !alert.threats.contains(id)))
+        .count();
+
+    // Blinks for as long as nobody has decided anything.
+    let undecided = alerts.iter().any(|a| a.answer == Answer::Undecided);
+    let bright = context.input(|i| i.time) % 0.8 < 0.45;
+    let alarm = !open.is_empty() || !torpedoes.is_empty();
+    let fill = match (alarm, undecided) {
+        (true, true) if bright => Color32::from_rgb(190, 25, 20),
+        (true, _) => Color32::from_rgb(110, 20, 18),
+        (false, _) => Color32::from_rgb(25, 60, 85),
+    };
+    let mut answers = Vec::new();
+    let area = egui::Area::new(egui::Id::unique("missile warning"))
+        .anchor(Align2::CENTER_TOP, [0.0, top])
+        .show(context, |ui| {
+            let frame = egui::Frame::window(ui.style()).fill(fill);
+            frame.show(ui, |ui| {
+                ui.set_width(REQUEST_WIDTH);
+                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(title).size(24.0).strong());
+                    for line in lines {
+                        ui.label(line);
+                    }
+                });
+                for alert in &alerts {
+                    ui.push_id(alert.group, |ui| {
+                        ui.separator();
+                        if let Some(answer) = show_alert(ui, alert, scene) {
+                            answers.push((alert.group, answer));
+                        }
+                    });
+                }
+                if unanswered > 0 && title != "INTERCEPT UNDER WAY" {
+                    ui.weak(format!(
+                        "{unanswered} out of reach of our interceptors, or aimed at nobody"
+                    ));
+                }
+            });
+        });
+    for (group, answer) in answers {
+        match answer {
+            Answer::Wait => scene.battle.fire.wait(group),
+            _ => scene.battle.fire.prepare(group),
+        }
+    }
+    area.response.rect.bottom()
+}
+
+/// What the player wants one group to do about the missiles, if it was decided
+/// just now.
+fn show_alert(ui: &mut Ui, alert: &Alert, scene: &Scene) -> Option<Answer> {
+    let name = &scene.fleet.groups.get(alert.group)?.name;
+    let count = alert.threats.len();
+    let what = if count == 1 { "missile" } else { "missiles" };
+    ui.strong(format!(
+        "{name} can stop {count} {what}, {:.0} s to impact",
+        alert.time_left
+    ));
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        let size = [REQUEST_WIDTH * 0.5 - 6.0, 28.0];
+        let green = Color32::from_rgb(30, 90, 50);
+        match alert.answer {
+            Answer::Prepare(left) if left > 0.0 => {
+                ui.label("Working out an intercept...");
+            }
+            Answer::Prepare(_) => {
+                ui.label("Ready, see below");
+            }
+            Answer::Undecided | Answer::Wait => {
+                let prepare = RichText::new("Prepare intercept").strong();
+                let prepare = ui.add_sized(size, egui::Button::new(prepare).fill(green));
+                let hint = "The group works out how to shoot them down, and asks before it fires";
+                if prepare.on_hover_text(hint).clicked() {
+                    answer = Some(Answer::Prepare(0.0));
+                }
+                if alert.answer == Answer::Wait {
+                    ui.label("Waiting. CIWS and decoys are ready.");
+                } else {
+                    let wait = ui.add_sized(size, egui::Button::new("Wait"));
+                    let hint = "Saves interceptors: they may miss, or be stopped by CIWS and \
+                                decoys. You can still change your mind.";
+                    if wait.on_hover_text(hint).clicked() {
+                        answer = Some(Answer::Wait);
+                    }
+                }
+            }
+        }
+    });
+    answer
 }
 
 fn describe_way(way: Vec2) -> String {

@@ -1,6 +1,9 @@
 //! glTF 2.0: `.gltf` (with external or inline data) and binary `.glb`.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use anyhow::Context;
 use glam::{Mat3, Mat4, Vec3};
@@ -12,7 +15,7 @@ use crate::model::Vertex;
 
 struct Importer {
     buffers: Vec<gltf::buffer::Data>,
-    /// `None` where an image failed to load.
+    /// `None` where an image failed to load or isn't needed.
     images: Vec<Option<gltf::image::Data>>,
     /// glTF material index -> our material index
     materials: HashMap<usize, usize>,
@@ -25,9 +28,18 @@ pub fn load(path: &Path) -> anyhow::Result<ModelData> {
     let base = path.parent();
     let buffers = gltf::import_buffers(&document, base, blob).with_context(context)?;
     // `gltf::import` gives up on the whole model if one image is broken, so load them one by one.
+    // Only colours are used; other maps would take a long time for nothing.
+    let colors: HashSet<usize> = document
+        .materials()
+        .filter_map(|material| material.pbr_metallic_roughness().base_color_texture())
+        .map(|info| info.texture().source().index())
+        .collect();
     let images = document
         .images()
         .map(|image| {
+            if !colors.contains(&image.index()) {
+                return None;
+            }
             gltf::image::Data::from_source(image.source(), base, &buffers)
                 .inspect_err(|e| eprintln!("warning: glTF image {}: {e}", image.index()))
                 .ok()

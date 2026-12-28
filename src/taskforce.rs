@@ -9,7 +9,7 @@ use glam::Vec2;
 
 use crate::combat::random::Random;
 use crate::combat::scenario::{Intel, TaskForceDef};
-use crate::data::{Catalog, Level, ShipClass, ShipPlacement, Side, limits};
+use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipPlacement, Side, limits};
 use crate::navigation::Seabed;
 
 /// Metres between ships that were added to a group.
@@ -101,6 +101,43 @@ pub fn worth(level: &Level, catalog: &Catalog, side: Side) -> u32 {
         .sum()
 }
 
+/// Is this one of the fishing vessels, armed or not?
+fn is_fishing(level: &Level, ship: &ShipPlacement) -> bool {
+    let group = level.groups.iter();
+    let group = group.filter(|group| ship.group.as_ref() == Some(&group.name));
+    group.last().is_some_and(|g| g.role == GroupRole::Fishing)
+}
+
+/// Can the enemy get warships that weren't placed in the level?
+pub fn has_enemy_navy(level: &Level) -> bool {
+    let mut groups = level.groups.iter();
+    groups.any(|group| group.side == Side::Enemy && group.role == GroupRole::Naval)
+}
+
+/// Decide anew which of the fishing vessels are raiders, so that nobody can
+/// remember it from last time. Returns `None` if there are none.
+pub fn disguise(level: &Level, seed: u32) -> Option<Level> {
+    let boats: Vec<usize> = (0..level.ships.len())
+        .filter(|&ship| is_fishing(level, &level.ships[ship]))
+        .collect();
+    if !boats.iter().any(|&b| level.side_of(b) == Some(Side::Enemy)) {
+        return None;
+    }
+    let mut level = level.clone();
+    let mut random = Random::new(seed ^ 0xb0a7);
+    // Swap everything but whose side they are on.
+    for last in (1..boats.len()).rev() {
+        let (a, b) = (boats[last], boats[choose(&mut random, last + 1)]);
+        let [one, other] = [a, b].map(|boat| level.ships[boat].clone());
+        for (boat, new) in [(a, other), (b, one)] {
+            level.ships[boat].ship = new.ship;
+            level.ships[boat].position = new.position;
+            level.ships[boat].heading = new.heading;
+        }
+    }
+    Some(level)
+}
+
 /// The enemy's ships: as they were placed, or drawn at random.
 pub fn draw_enemy(
     level: &Level,
@@ -114,7 +151,7 @@ pub fn draw_enemy(
         .map(|ship| level.ships[ship].clone())
         .collect();
     let budget = rules.map_or(0, |rules| rules.enemy_points);
-    if budget == 0 {
+    if budget == 0 || !has_enemy_navy(level) {
         return placed;
     }
     let mut random = Random::new(seed);
@@ -138,6 +175,7 @@ pub fn draw_enemy(
 
     let groups: Vec<usize> = (0..level.groups.len())
         .filter(|&group| level.groups[group].side == Side::Enemy)
+        .filter(|&group| level.groups[group].role == GroupRole::Naval)
         .collect();
     let slots = |group: usize| -> Vec<ShipPlacement> {
         let ships = members(level, catalog, group, ShipClass::Warship);
@@ -306,6 +344,33 @@ pub fn report(
 ) -> Report {
     let mut random = Random::new(seed ^ 0x5eed);
     let mut report = Report::default();
+    // The truth can be anywhere in the range.
+    let mut range = |count: u32| {
+        let spread = (count / 3).max(1);
+        let below = choose(&mut random, spread as usize * 2 + 1) as u32;
+        let least = count.saturating_sub(below).max(1);
+        (least, (least + spread * 2).max(count))
+    };
+    let (raiders, enemy): (Vec<_>, Vec<_>) = enemy.iter().partition(|ship| is_fishing(level, ship));
+    let armed = match (raiders.len() as u32, intel) {
+        (0, _) => None,
+        (_, Intel::None) => Some("Some of the fishing vessels may be raiders".into()),
+        (count, Intel::Exact) => Some(format!("{count} of the fishing vessels are raiders")),
+        (count, _) => {
+            let (least, most) = range(count);
+            Some(format!(
+                "{least} to {most} of the fishing vessels are raiders"
+            ))
+        }
+    };
+    if let Some(armed) = armed {
+        report.lines.push(armed);
+        let text = "They carry guns and light missiles, and try to capture cargo ships";
+        report.lines.push(text.into());
+        if enemy.is_empty() {
+            return report;
+        }
+    }
     if intel == Intel::None || enemy.is_empty() {
         let text = "We know nothing about the enemy's strength or position.";
         report.lines.push(text.into());
@@ -315,7 +380,7 @@ pub fn report(
         let sum: Vec2 = ships.iter().map(|ship| Vec2::from(ship.position)).sum();
         sum / ships.len().max(1) as f32
     };
-    let all: Vec<&ShipPlacement> = enemy.iter().collect();
+    let all: Vec<&ShipPlacement> = enemy;
     let area = |name: &str, ships: &[&ShipPlacement], extra: f32, random: &mut Random| {
         let center = middle(ships);
         let reach = ships
@@ -334,14 +399,10 @@ pub fn report(
         Intel::None => {}
         Intel::Rough => {
             let warship = |ship: &&ShipPlacement| class_of(ship, catalog) == ShipClass::Warship;
-            let count = enemy.iter().filter(warship).count() as u32;
-            // The truth can be anywhere in the range.
-            let spread = (count / 3).max(1);
-            let below = choose(&mut random, spread as usize * 2 + 1) as u32;
-            let least = count.saturating_sub(below).max(1);
-            let most = (least + spread * 2).max(count);
+            let count = all.iter().copied().filter(warship).count() as u32;
+            let (least, most) = range(count);
             report.lines.push(format!("{least} to {most} warships"));
-            if count < enemy.len() as u32 {
+            if count < all.len() as u32 {
                 report.lines.push("They escort supply ships".into());
             }
             let own: Vec<&ShipPlacement> = (0..level.ships.len())
@@ -472,6 +533,33 @@ mod tests {
         }
         assert_eq!(draw(3), draw(3));
         assert_ne!(draw(3), draw(4));
+    }
+
+    #[test]
+    fn nobody_can_know_which_boats_are_raiders() {
+        let level = Level::load(&level_path("shipping_lane")).unwrap();
+        let raiders = |level: &Level| -> Vec<[f32; 2]> {
+            let ships = level.ships.iter();
+            let armed = ships.filter(|ship| ship.loadout.as_deref() == Some("Raider"));
+            armed.map(|ship| ship.position).collect()
+        };
+        let [first, second] = [1, 2].map(|seed| disguise(&level, seed).unwrap());
+        assert_eq!(raiders(&first).len(), raiders(&level).len());
+        assert_ne!(raiders(&first), raiders(&second));
+        first.check_limits().unwrap();
+        // Every place is still taken by one ship.
+        let places = |level: &Level| {
+            let places = level.ships.iter().map(|s| s.position.map(|p| p as i32));
+            let mut places: Vec<_> = places.collect();
+            places.sort();
+            places
+        };
+        assert_eq!(places(&first), places(&level));
+        for ship in &first.ships {
+            let is_armed = ship.loadout.as_deref() == Some("Raider");
+            assert_eq!(is_armed, ship.group.as_deref() == Some("Raiders"));
+        }
+        assert_eq!(disguise(&fleet_action().0, 1), None);
     }
 
     #[test]

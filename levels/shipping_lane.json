@@ -1,0 +1,395 @@
+{
+  "name": "Shipping lane",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.4,
+    "cloud_base": 1400,
+    "visibility_km": 30,
+    "sun_heading": 120,
+    "sun_elevation": 32
+  },
+  "ships": [
+    {
+      "ship": "container_ship",
+      "position": [
+        -27048,
+        1430
+      ],
+      "heading": 90,
+      "group": "Eastbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -21376,
+        1383
+      ],
+      "heading": 90,
+      "group": "Eastbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -16592,
+        1444
+      ],
+      "heading": 90,
+      "group": "Eastbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -11715,
+        1406
+      ],
+      "heading": 90,
+      "group": "Eastbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        27130,
+        -1254
+      ],
+      "heading": 270,
+      "group": "Westbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        21394,
+        -1498
+      ],
+      "heading": 270,
+      "group": "Westbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        16191,
+        -1245
+      ],
+      "heading": 270,
+      "group": "Westbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        11593,
+        -1629
+      ],
+      "heading": 270,
+      "group": "Westbound"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -9000,
+        3600
+      ],
+      "heading": 90,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -9900,
+        3600
+      ],
+      "heading": 90,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9000,
+        -3600
+      ],
+      "heading": 270,
+      "group": "Bravo",
+      "loadout": "Air defence"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9900,
+        -3600
+      ],
+      "heading": 270,
+      "group": "Bravo"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        25074,
+        12084
+      ],
+      "heading": 110,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        8004,
+        3005
+      ],
+      "heading": 90,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -17810,
+        -12610
+      ],
+      "heading": 190,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        1476,
+        -11452
+      ],
+      "heading": 140,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -16109,
+        -6709
+      ],
+      "heading": 150,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -3092,
+        8903
+      ],
+      "heading": 120,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        994,
+        3648
+      ],
+      "heading": 100,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -2219,
+        -5768
+      ],
+      "heading": 350,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        17691,
+        5403
+      ],
+      "heading": 120,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -9606,
+        -7029
+      ],
+      "heading": 240,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -10970,
+        -11174
+      ],
+      "heading": 300,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -25972,
+        -7547
+      ],
+      "heading": 50,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        14483,
+        -5986
+      ],
+      "heading": 260,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -21469,
+        -4353
+      ],
+      "heading": 30,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        24132,
+        6709
+      ],
+      "heading": 60,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -16084,
+        6029
+      ],
+      "heading": 60,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -10184,
+        10006
+      ],
+      "heading": 20,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -15043,
+        -2749
+      ],
+      "heading": 320,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -20783,
+        12722
+      ],
+      "heading": 160,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        3878,
+        9530
+      ],
+      "heading": 150,
+      "group": "Raiders",
+      "loadout": "Raider"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "active",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "active",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Eastbound",
+      "side": "ally",
+      "role": "merchant",
+      "radar": "active",
+      "speed": 14,
+      "orders": [
+        "move to 48000 1400"
+      ]
+    },
+    {
+      "name": "Westbound",
+      "side": "ally",
+      "role": "merchant",
+      "radar": "active",
+      "speed": 14,
+      "orders": [
+        "move to -48000 -1400"
+      ]
+    },
+    {
+      "name": "Fishing fleet",
+      "side": "neutral",
+      "role": "fishing",
+      "radar": "active",
+      "speed": 8,
+      "orders": []
+    },
+    {
+      "name": "Raiders",
+      "side": "enemy",
+      "role": "fishing",
+      "radar": "active",
+      "speed": 8,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Eight cargo ships are passing through a lane that you have to keep open for an hour. Their transponders are on, so you always see them. All around, fishing vessels are at work, but some of them are raiders with hidden guns and missiles, waiting to board a cargo ship. A warship that stays within 3 km of a fishing vessel for ten seconds finds out which kind it is. If you sink an innocent one, your mission is over.",
+    "zones": [],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "survive",
+          "minutes": 60
+        }
+      },
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 1.0
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.25,
+          "only": "cargo"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "innocents",
+          "count": 1
+        }
+      }
+    ],
+    "intel": "rough"
+  },
+  "land": []
+}

@@ -14,12 +14,12 @@ use crate::land::{Land, LandRenderer, Terrain};
 use crate::model::Model;
 use crate::outline::Outline;
 use crate::scene::{ObjectId, Scene};
+use crate::sea_map::SeaMap;
 use crate::settings::Graphics;
 use crate::shader::{self, FrameUniform, Layouts, ObjectUniform};
 use crate::sky::Sky;
 use crate::terrain::Heightmap;
 use crate::texture::Texture;
-use crate::wake::WakeRenderer;
 use crate::water::Water;
 
 pub struct Renderer {
@@ -29,7 +29,7 @@ pub struct Renderer {
     model_pipeline: wgpu::RenderPipeline,
     sky: Sky,
     water: Water,
-    wakes: WakeRenderer,
+    sea_map: SeaMap,
     effects: EffectsRenderer,
     outline: Outline,
     clouds: Clouds,
@@ -50,8 +50,8 @@ impl Renderer {
             model_pipeline: shader::model_pipeline(&gpu.device, &layouts, format),
             sky: Sky::new(&gpu.device, format, &layouts),
             water: Water::new(&gpu.device, format, &layouts),
-            wakes: WakeRenderer::new(&gpu.device, format, &layouts),
-            effects: EffectsRenderer::new(&gpu.device, format, &layouts),
+            sea_map: SeaMap::new(&gpu.device, &layouts),
+            effects: EffectsRenderer::new(&gpu.device, &gpu.queue, format, &layouts),
             outline: Outline::new(
                 &gpu.device,
                 format,
@@ -176,8 +176,8 @@ impl Renderer {
             &self.graphics,
         );
 
-        self.wakes
-            .prepare(&self.gpu.device, &self.gpu.queue, &scene.fleet);
+        self.sea_map
+            .prepare(&self.gpu.device, &self.gpu.queue, scene);
         let effects = &scene.battle.effects;
         self.effects
             .prepare(&self.gpu.queue, effects, scene.camera.position);
@@ -186,6 +186,7 @@ impl Renderer {
         self.clouds
             .shadow_pass(&mut encoder, &self.frame.bind_group);
         self.main_pass(&mut encoder, target, scene);
+        self.sea_map.draw(&mut encoder, &self.frame.bind_group);
         self.overlay_pass(&mut encoder, target);
         if !selected.is_empty() {
             self.outline_passes(&mut encoder, target, scene, selected);
@@ -201,12 +202,15 @@ impl Renderer {
         scene: &Scene,
         selected: &[ObjectId],
     ) {
+        let view = scene.camera.view_proj(self.gpu.aspect());
+        let height = self.gpu.config.height as f32;
         let mut pass = self.outline.mask_pass(encoder);
         pass.set_bind_group(0, &self.frame.bind_group, &[]);
         for (index, (id, object)) in scene.objects().enumerate() {
             if selected.contains(&id) {
+                let detail = object.model.detail(&object.transform(), &view, height);
                 pass.set_bind_group(3, &self.objects.bind_group, &[self.objects.offset(index)]);
-                object.model.draw(&mut pass);
+                object.model.draw(&mut pass, detail);
             }
         }
         drop(pass);
@@ -271,23 +275,26 @@ impl Renderer {
         pass.set_pipeline(&self.model_pipeline);
         pass.set_bind_group(0, &self.frame.bind_group, &[]);
         pass.set_bind_group(1, &self.clouds.lighting, &[]);
+        let view = scene.camera.view_proj(self.gpu.aspect());
+        let height = self.gpu.config.height as f32;
         for (index, (_, object)) in scene.objects().enumerate() {
+            let detail = object.model.detail(&object.transform(), &view, height);
             pass.set_bind_group(3, &self.objects.bind_group, &[self.objects.offset(index)]);
-            object.model.draw(&mut pass);
+            object.model.draw(&mut pass, detail);
         }
         self.land.draw(&mut pass, &scene.lands);
         self.sky.draw(&mut pass);
     }
 
-    /// Water, wakes and clouds, blended over the finished main pass.
+    /// Water, clouds and effects, blended over the finished main pass.
     fn overlay_pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         let targets = [overlay_target(target)];
         let mut pass = encoder.begin_render_pass(&overlay_descriptor("overlay pass", &targets));
         pass.set_bind_group(0, &self.frame.bind_group, &[]);
         pass.set_bind_group(1, &self.clouds.lighting, &[]);
         pass.set_bind_group(2, &self.scene_depth, &[]);
+        pass.set_bind_group(3, &self.sea_map.bind_group, &[]);
         self.water.draw(&mut pass);
-        self.wakes.draw(&mut pass);
         self.clouds.draw(&mut pass);
         // The clouds replaced some of the bind groups.
         pass.set_bind_group(1, &self.clouds.lighting, &[]);

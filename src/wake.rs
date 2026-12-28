@@ -1,22 +1,16 @@
-//! The foam that ships leave behind: where it is, and drawing it.
+//! Where ships have been. The waves and foam that they leave there are drawn by
+//! `sea_map.rs`.
 
 use std::collections::VecDeque;
 
 use glam::Vec2;
 
-use crate::fleet::Fleet;
-use crate::shader::{self, Layouts, shader_source};
-
-/// Seconds until the foam is gone. Must match `LIFE` in wake.wgsl.
+/// Seconds until the foam is gone. Must match `LIFE` in sea_wake.wgsl.
 const LIFE: f32 = 110.0;
 /// Metres between the points that are remembered.
 const SPACING: f32 = 14.0;
-/// Metres per second at which a wake is as strong as it gets.
-const FULL_SPEED: f32 = 15.0;
-/// Vertices per segment. Must match `COLUMNS` in wake.wgsl.
-const VERTICES: u32 = 12 * 6;
 
-/// A place that the ship passed. Must match `Segment` in wake.wgsl, which has
+/// A place that the ship passed. Must match `Segment` in sea_wake.wgsl, which has
 /// two of these.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -28,8 +22,8 @@ pub struct Point {
     behind: f32,
     /// Seconds.
     age: f32,
-    /// 0 to 1.
-    strength: f32,
+    /// Of the ship, in metres per second.
+    pub speed: f32,
     half_beam: f32,
 }
 
@@ -48,6 +42,10 @@ pub struct Pose {
     pub speed: f32,
     pub length: f32,
     pub beam: f32,
+    pub draught: f32,
+    /// 0 once it has sunk.
+    pub afloat: f32,
+    pub bow_depth: f32,
 }
 
 impl Pose {
@@ -59,7 +57,7 @@ impl Pose {
             side: [-self.forward.y, self.forward.x],
             behind: half * (1.0 - along),
             age: 0.0,
-            strength: (self.speed / FULL_SPEED).clamp(0.0, 1.0),
+            speed: self.speed,
             half_beam: self.beam * 0.5,
         }
     }
@@ -84,7 +82,7 @@ impl Wake {
     }
 
     /// Pairs of neighbouring points, from the bow to the end of the trail.
-    fn segments(&self, ship: Pose) -> impl Iterator<Item = [Point; 2]> {
+    pub fn segments(&self, ship: Pose) -> impl Iterator<Item = [Point; 2]> {
         // Along the hull, foam sticks to the ship instead of to its path.
         let hull = [1.0, 0.5, 0.0, -0.5, -1.0].map(|along| ship.point(along));
         let mut last: Option<Point> = None;
@@ -101,83 +99,6 @@ impl Wake {
     }
 }
 
-pub struct WakeRenderer {
-    pipeline: wgpu::RenderPipeline,
-    segments: wgpu::Buffer,
-    count: u32,
-}
-
-impl WakeRenderer {
-    pub fn new(
-        device: &wgpu::Device,
-        target_format: wgpu::TextureFormat,
-        layouts: &Layouts,
-    ) -> Self {
-        let attributes = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4
-        ];
-        let pipeline = shader::overlay_pipeline(
-            device,
-            "wake",
-            shader_source!(
-                "lighting.wgsl",
-                "scene_depth.wgsl",
-                "waves.wgsl",
-                "wake.wgsl"
-            ),
-            &[
-                Some(&layouts.frame),
-                Some(&layouts.lighting),
-                Some(&layouts.scene_depth),
-            ],
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<[Point; 2]>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &attributes,
-            })],
-            shader::blended(target_format),
-        );
-        Self {
-            pipeline,
-            segments: segment_buffer(device, 1024),
-            count: 0,
-        }
-    }
-
-    pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, fleet: &Fleet) {
-        let segments: Vec<[Point; 2]> = fleet
-            .ships
-            .iter()
-            .flat_map(|ship| ship.wake.segments(ship.pose()))
-            .filter(|pair| pair.iter().any(|point| point.strength > 0.01))
-            .collect();
-        self.count = segments.len() as u32;
-        let bytes: &[u8] = bytemuck::cast_slice(&segments);
-        if bytes.len() as wgpu::BufferAddress > self.segments.size() {
-            self.segments = segment_buffer(device, segments.len().next_power_of_two());
-        }
-        queue.write_buffer(&self.segments, 0, bytes);
-    }
-
-    /// Draw right after the water, with the same bind groups.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count > 0 {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_vertex_buffer(0, self.segments.slice(..));
-            pass.draw(0..VERTICES, 0..self.count);
-        }
-    }
-}
-
-fn segment_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("wake segments"),
-        size: (count * size_of::<[Point; 2]>()) as wgpu::BufferAddress,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +112,9 @@ mod tests {
             speed: 10.0,
             length: 100.0,
             beam: 15.0,
+            draught: 5.0,
+            afloat: 1.0,
+            bow_depth: 0.0,
         };
         for _ in 0..3000 {
             pose.position += pose.forward * pose.speed * 0.1;

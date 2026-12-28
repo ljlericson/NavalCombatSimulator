@@ -35,6 +35,8 @@ pub struct Damage {
     pub list: f32,
     /// Seconds since the ship started to go down.
     pub sinking: Option<f32>,
+    /// Boarded by raiders.
+    pub captured: bool,
 }
 
 /// Something that struck a ship.
@@ -57,6 +59,7 @@ impl Default for Damage {
             radar_works: true,
             list: 0.0,
             sinking: None,
+            captured: false,
         }
     }
 }
@@ -117,7 +120,7 @@ impl Damage {
 
     /// Still afloat, but no longer of any use in a fight.
     pub fn is_out_of_action(&self) -> bool {
-        self.is_lost() || self.hull < 0.35 || self.flooding > 0.7
+        self.is_lost() || self.captured || self.hull < 0.35 || self.flooding > 0.7
     }
 
     /// For the crew's report.
@@ -126,7 +129,9 @@ impl Damage {
             return "Sinking".into();
         }
         let mut parts = Vec::new();
-        if self.is_out_of_action() {
+        if self.captured {
+            parts.push("captured by raiders".to_string());
+        } else if self.is_out_of_action() {
             parts.push("out of action".to_string());
         }
         if self.fire > 0.05 {

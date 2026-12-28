@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 
 use glam::{Quat, Vec2, Vec3};
 
-use crate::combat::damage::{Damage, SINKING_TIME};
+use crate::combat::damage::{Damage, Hit, SINKING_TIME};
 use crate::combat::weapons::Equipment;
 use crate::data::{ShipClass, ShipDef};
 use crate::navigation::{Chart, Seabed};
@@ -24,6 +24,26 @@ const ARRIVED: f32 = 40.0;
 pub const UNDER_KEEL: f32 = 2.0;
 /// How far ahead to look for shallow water, in seconds at the current speed.
 const LOOK_AHEAD: f32 = 25.0;
+
+/// What the transponders of cargo ships say.
+const CARGO_NAMES: [&str; 16] = [
+    "Aurora Bay",
+    "Castor",
+    "Eastern Promise",
+    "Halden Star",
+    "Iona Trader",
+    "Kestrel",
+    "Lady Maren",
+    "Meridian",
+    "Northwind",
+    "Olympia Sun",
+    "Pacific Heron",
+    "Rosalind",
+    "Santa Teresa",
+    "Tasman Link",
+    "Valparaiso",
+    "Windermere",
+];
 
 /// What a ship can do. Taken from its file.
 #[derive(Clone, Debug)]
@@ -79,8 +99,14 @@ pub struct Ship {
     pub wake: Wake,
     pub damage: Damage,
     pub equipment: Equipment,
+    /// Has it shown that it isn't the harmless fishing vessel it seemed to be?
+    pub unmasked: bool,
     helm: Helm,
     motion: Motion,
+    /// Metres that the bow is deeper in the water than when it lies still.
+    pub bow_depth: f32,
+    /// How fast it goes in, in metres per second.
+    pub bow_plunge: f32,
 }
 
 /// Where a ship is on the map and how it moves.
@@ -145,8 +171,11 @@ impl Ship {
             wake: Wake::default(),
             damage: Damage::default(),
             equipment: Equipment::default(),
+            unmasked: false,
             helm: Helm::Hold,
             motion,
+            bow_depth: 0.0,
+            bow_plunge: 0.0,
         }
     }
 
@@ -156,7 +185,13 @@ impl Ship {
 
     /// How ships are called on the radio.
     pub fn name(&self) -> String {
-        format!("Ship {}", self.placement + 1)
+        match self.hull.class {
+            ShipClass::Cargo => {
+                let name = CARGO_NAMES[self.placement % CARGO_NAMES.len()];
+                format!("MV {name}")
+            }
+            _ => format!("Ship {}", self.placement + 1),
+        }
     }
 
     /// Metres per second, in its present state.
@@ -213,6 +248,10 @@ impl Ship {
             speed: self.speed,
             length: self.hull.length,
             beam: self.hull.beam,
+            draught: self.hull.draught,
+            // It disappears together with the ship.
+            afloat: 1.0 - (self.damage.sinking.unwrap_or(0.0) / SINKING_TIME * 2.0).min(1.0),
+            bow_depth: self.bow_depth,
         }
     }
 
@@ -333,6 +372,32 @@ impl Ship {
             self.speed * rate,
             sea,
         );
+        self.watch_bow(dt, sea);
+    }
+
+    /// Feel an explosion.
+    pub fn shake(&mut self, hit: &Hit) {
+        // Kilograms of explosive against tonnes of ship.
+        let push = (hit.warhead * 2.5 / self.hull.displacement).min(0.5);
+        let push = if hit.below_water { push * 3.0 } else { push };
+        let along = (hit.along / (self.hull.length * 0.5)).clamp(-1.0, 1.0);
+        self.motion.roll.velocity += push * hit.across.signum() * 0.8;
+        self.motion.pitch.velocity += push * along * 0.15;
+        if hit.below_water {
+            self.motion.heave.velocity += push * 6.0; // lifted by the bubble
+        }
+    }
+
+    /// Where the bow meets the water, and how fast the water rises there.
+    fn watch_bow(&mut self, dt: f32, sea: &Sea) {
+        let reach = self.hull.length * 0.47;
+        let bow = self.position + self.forward() * reach;
+        let height = self.motion.heave.value + self.motion.pitch.value.sin() * reach;
+        let depth = sea.height(bow, self.hull.beam * 0.15) - height;
+        if dt > 0.0 {
+            self.bow_plunge = (depth - self.bow_depth) / dt;
+        }
+        self.bow_depth = depth;
     }
 
     /// Where the middle of the waterline is in the world.
@@ -522,6 +587,7 @@ mod tests {
             wave_length,
             wave_height,
             time: 0.0,
+            ripples: &[],
         };
         let mut ship = Ship::new(hull, 0, Vec2::ZERO, 0.4, &sea);
         let (mut roll, mut pitch) = (0.0f32, 0.0f32);
@@ -552,6 +618,7 @@ mod tests {
             wave_length: 10.0,
             wave_height: 0.0,
             time: 0.0,
+            ripples: &[],
         };
         let mut ship = Ship::new(hull(100.0, 15.0), 0, Vec2::ZERO, 1.0, &sea);
         ship.motion.pitch.value = 0.2;

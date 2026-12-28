@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, ComboBox, DragValue, RichText, Ui};
 
-use crate::combat::scenario::{BattleDef, Intel, TaskForceDef};
-use crate::data::{Catalog, Level, ShipClass, ShipDef, ShipPlacement, Side, limits};
+use crate::combat::scenario::{BattleDef, Goal, GoalDef, Intel, TaskForceDef};
+use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, Side, limits};
 use crate::dev_menu::WARNING;
 use crate::navigation::Seabed;
 use crate::taskforce::{self, Pick, Picks, Report};
@@ -97,7 +97,7 @@ impl Planning {
                 ui.set_width(WIDTH);
                 let scroll = egui::ScrollArea::vertical().max_height(height.max(200.0));
                 scroll.show(ui, |ui| {
-                    goals(ui, battle);
+                    goals(ui, battle, &self.level);
                     ui.separator();
                     self.show_intel(ui, catalog, seabed);
                     ui.separator();
@@ -119,12 +119,15 @@ impl Planning {
     }
 
     fn start(&self, catalog: &Catalog, seabed: &Seabed) -> Start {
-        if !self.is_picking() {
-            return Start::AsPlaced;
-        }
         let level = &self.level;
-        let ready = taskforce::deploy(level, catalog, seabed, &self.picks, &self.enemy);
-        Start::With(Box::new(ready))
+        let picked = self
+            .is_picking()
+            .then(|| taskforce::deploy(level, catalog, seabed, &self.picks, &self.enemy));
+        let disguised = taskforce::disguise(picked.as_ref().unwrap_or(level), self.seed);
+        match disguised.or(picked) {
+            Some(ready) => Start::With(Box::new(ready)),
+            None => Start::AsPlaced,
+        }
     }
 
     /// Why the battle can't begin.
@@ -187,29 +190,33 @@ impl Planning {
         if self.rules.is_some() {
             self.show_points(ui, catalog);
             for group in 0..self.level.groups.len() {
-                if self.level.groups[group].side == Side::Ally {
+                let known = &self.level.groups[group];
+                if known.side == Side::Ally && known.role == GroupRole::Merchant {
+                    ui.label(format!("   {}", self.describe_group(group, catalog)));
+                } else if known.side == Side::Ally {
                     ui.push_id(group, |ui| self.show_group(ui, group, catalog));
                 }
             }
         } else {
             for (index, group) in self.level.groups.iter().enumerate() {
                 if group.side == Side::Ally {
-                    let warships = self.level_ships(index, ShipClass::Warship, catalog);
-                    let supplies = self.level_ships(index, ShipClass::Supply, catalog);
-                    let ships = [
-                        (ShipClass::Warship, warships),
-                        (ShipClass::Supply, supplies),
-                    ];
-                    let ships = ships.iter().filter(|(_, count)| *count > 0);
-                    let ships = ships.map(|(class, n)| format!("{n} {}", class.name(*n)));
-                    let ships: Vec<String> = ships.collect();
-                    ui.label(format!("   {}: {}", group.name, ships.join(", ")));
+                    ui.label(format!("   {}", self.describe_group(index, catalog)));
                 }
             }
         }
         if self.rules != before {
             self.scout(catalog, seabed);
         }
+    }
+
+    /// "Alpha: 2 warships, 1 supply ship"
+    fn describe_group(&self, group: usize, catalog: &Catalog) -> String {
+        let ships = ShipClass::ALL.into_iter().filter_map(|class| {
+            let count = self.level_ships(group, class, catalog);
+            (count > 0).then(|| format!("{count} {}", class.name(count)))
+        });
+        let ships: Vec<String> = ships.collect();
+        format!("{}: {}", self.level.groups[group].name, ships.join(", "))
     }
 
     fn level_ships(&self, group: usize, class: ShipClass, catalog: &Catalog) -> usize {
@@ -232,6 +239,9 @@ impl Planning {
         ui.horizontal(|ui| {
             ui.label("Your points");
             ui.add(DragValue::new(&mut rules.points).range(5..=300));
+            if !taskforce::has_enemy_navy(&self.level) {
+                return;
+            }
             ui.separator();
             ui.label("Enemy");
             let mut random = rules.enemy_points > 0;
@@ -310,23 +320,41 @@ impl Planning {
     }
 }
 
-fn goals(ui: &mut Ui, battle: &BattleDef) {
+fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
+    let only_raiders = !taskforce::has_enemy_navy(level);
     ui.label(&battle.briefing);
     ui.add_space(6.0);
     for (side, title) in [
         (Side::Ally, "You win if you"),
         (Side::Enemy, "The enemy wins if it can"),
     ] {
+        let is_about_innocents = |goal: &&GoalDef| matches!(goal.goal, Goal::Innocents { .. });
+        let (innocents, goals): (Vec<_>, Vec<_>) = battle
+            .goals
+            .iter()
+            .filter(|goal| goal.side == side)
+            .partition(is_about_innocents);
         ui.strong(title);
-        for goal in battle.goals.iter().filter(|goal| goal.side == side) {
-            ui.label(format!("   {}", goal.goal.describe()));
+        for goal in goals {
+            let text = match goal.goal {
+                Goal::Destroy { .. } if only_raiders && side == Side::Ally => {
+                    "Put every raider out of action".into()
+                }
+                _ => goal.describe(),
+            };
+            ui.label(format!("   {text}"));
+        }
+        for goal in innocents {
+            ui.strong("The battle also ends if");
+            ui.label(format!("   {}", goal.describe()));
         }
     }
     egui::CollapsingHeader::new("How to fight").show(ui, |ui| {
         ui.weak(
             "Click a group to command it. An active radar finds ships up to the horizon, but \
-             can be heard from much further away. Your ships ask before they fire missiles; \
-             only CIWS, chaff and flares are used without asking. A chaff screen hides a \
+             can be heard from much further away. When missiles come in, an alarm sounds and you \
+             decide: prepare an intercept, or wait and save the interceptors. Your ships ask \
+             before they fire missiles; only CIWS, chaff and flares are used without asking. A chaff screen hides a \
              group from radar for ten minutes, which is enough to break off.",
         );
     });

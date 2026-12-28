@@ -1,0 +1,70 @@
+{
+  "name": "Fishing boat with a boom",
+  "model": "../../models/fishing_boat_2/scene.gltf",
+  "model_heading": 180,
+  "model_offset": [
+    0,
+    -1.4,
+    -0.4
+  ],
+  "scale": 1.5,
+  "draught": 1.5,
+  "length": 15,
+  "beam": 5.7,
+  "max_speed": 24,
+  "turning_radius": 60,
+  "displacement": 60,
+  "class": "fishing",
+  "cost": 1,
+  "weapons": [
+    {
+      "mount": "machine_gun",
+      "name": "Machine gun",
+      "position": [
+        0,
+        4.5,
+        3
+      ],
+      "capacity": 2000,
+      "load": {}
+    },
+    {
+      "mount": "rocket_launcher",
+      "name": "Rocket launcher",
+      "position": [
+        1,
+        3.5,
+        -2
+      ],
+      "capacity": 12,
+      "load": {}
+    },
+    {
+      "mount": "light_launcher",
+      "name": "Missile launcher",
+      "position": [
+        -1,
+        4.0,
+        -4
+      ],
+      "capacity": 2,
+      "load": {}
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Raider",
+      "load": {
+        "Machine gun": {
+          "12mm": 2000
+        },
+        "Rocket launcher": {
+          "rocket": 12
+        },
+        "Missile launcher": {
+          "light_missile": 2
+        }
+      }
+    }
+  ]
+}

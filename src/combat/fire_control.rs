@@ -10,7 +10,7 @@ use crate::combat::projectiles::{Projectiles, Target, on_ship};
 use crate::combat::random::Random;
 use crate::combat::sensors::{self, Contact, Picture, Source};
 use crate::combat::weapons::{MountKind, Munition, Role};
-use crate::data::Side;
+use crate::data::{ShipClass, Side};
 use crate::effects::Effects;
 use crate::fleet::Fleet;
 use crate::orders::RadarMode;
@@ -22,6 +22,11 @@ const MISS_DISTANCE: f32 = 8000.0;
 const GUNS_WAIT: f32 = 90.0;
 /// Guns need to know where the target is to within this many metres.
 const GUN_ERROR: f32 = 250.0;
+
+/// Seconds that a group needs to work out how to shoot missiles down.
+const PREPARATION: f32 = 3.0;
+/// Seconds without missiles after which an attack is over.
+const ALL_CLEAR: f32 = 15.0;
 
 /// Fire this many of these. For defence the number is per incoming missile.
 #[derive(Clone, Debug)]
@@ -53,6 +58,34 @@ pub struct Request {
     pub time_left: Option<f32>,
 }
 
+/// Missiles are coming, and the commander has to say what to do about them.
+/// Ships only work out how to shoot them down once they are told to prepare.
+#[derive(Clone, Debug)]
+pub struct Alert {
+    pub side: Side,
+    /// The group that is in the best place to stop them.
+    pub group: usize,
+    /// The missiles that nothing is on its way to. Can be empty for a while,
+    /// until it is clear whether they were hit.
+    pub threats: Vec<u32>,
+    /// Seconds until the first of them arrives.
+    pub time_left: f32,
+    pub answer: Answer,
+    /// Missiles that the commander decided to wait for.
+    seen: Vec<u32>,
+    /// Seconds since the last threat.
+    quiet: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Answer {
+    Undecided,
+    /// Watch them for now. More missiles raise the question again.
+    Wait,
+    /// Work out an intercept and ask to fire it. Seconds that it still takes.
+    Prepare(f32),
+}
+
 struct Launch {
     ship: usize,
     munition: Rc<Munition>,
@@ -76,6 +109,8 @@ struct GunOrder {
 #[derive(Default)]
 pub struct FireControl {
     pub requests: Vec<Request>,
+    /// At most one for each group.
+    pub alerts: Vec<Alert>,
     launches: Vec<Launch>,
     guns: Vec<GunOrder>,
     /// Groups that are carrying out an approved attack on a contact.
@@ -89,12 +124,30 @@ impl FireControl {
     /// Forget everything that refers to groups, because they changed.
     pub fn reset(&mut self) {
         self.requests.clear();
+        self.alerts.clear();
         self.guns.clear();
         self.engaged.clear();
     }
 
     pub fn request(&self, id: u32) -> Option<&Request> {
         self.requests.iter().find(|request| request.id == id)
+    }
+
+    /// Tell a group to get ready to shoot down what is coming at it.
+    pub fn prepare(&mut self, group: usize) {
+        for alert in self.alerts.iter_mut().filter(|a| a.group == group) {
+            if !matches!(alert.answer, Answer::Prepare(_)) {
+                alert.answer = Answer::Prepare(PREPARATION);
+            }
+        }
+    }
+
+    /// Save the interceptors for now.
+    pub fn wait(&mut self, group: usize) {
+        for alert in self.alerts.iter_mut().filter(|a| a.group == group) {
+            alert.answer = Answer::Wait;
+            alert.seen.clone_from(&alert.threats);
+        }
     }
 
     /// Fire as planned. Returns what the ships answer.
@@ -215,7 +268,7 @@ impl FireControl {
         let mut reports = Vec::new();
         self.refused.retain(|id| projectiles.get(*id).is_some());
         self.plan_attacks(fleet, pictures, &mut reports);
-        self.plan_defence(fleet, projectiles);
+        self.plan_defence(dt, fleet, projectiles);
         self.fire_missiles(fleet, pictures, projectiles, effects, random);
         self.fire_guns(dt, fleet, pictures, projectiles, effects, random);
         reports
@@ -300,8 +353,9 @@ impl FireControl {
         }
     }
 
-    /// Ask to shoot at incoming missiles, or bring earlier questions up to date.
-    fn plan_defence(&mut self, fleet: &Fleet, projectiles: &Projectiles) {
+    /// Raise the alarm about incoming missiles. Groups that were told to prepare
+    /// ask to shoot at them, and bring earlier questions up to date.
+    fn plan_defence(&mut self, dt: f32, fleet: &Fleet, projectiles: &Projectiles) {
         // The threats that each group should deal with, with seconds to impact.
         let mut threats: Vec<Vec<(u32, f32)>> = vec![Vec::new(); fleet.groups.len()];
         // The range of each ship's interceptors, and the height of its radar.
@@ -365,7 +419,9 @@ impl FireControl {
                 .iter()
                 .position(|r| r.group == group && matches!(r.purpose, Purpose::Defence { .. }));
             let options = defence_options(fleet, group, &threats, projectiles);
-            if threats.is_empty() || options.is_empty() {
+            let can_act = !options.is_empty();
+            let is_ready = self.sound_alarm(dt, fleet, group, &threats, can_act);
+            if !is_ready || threats.is_empty() || options.is_empty() {
                 if let Some(open) = open {
                     self.requests.remove(open);
                 }
@@ -398,8 +454,58 @@ impl FireControl {
         }
     }
 
+    /// Keep the alert of a group up to date. Returns true if the group should
+    /// ask to fire at the threats.
+    fn sound_alarm(
+        &mut self,
+        dt: f32,
+        fleet: &Fleet,
+        group: usize,
+        threats: &[(u32, f32)],
+        can_act: bool,
+    ) -> bool {
+        let known = self.alerts.iter().position(|alert| alert.group == group);
+        let ids: Vec<u32> = threats.iter().map(|threat| threat.0).collect();
+        let is_quiet = ids.is_empty() || !can_act;
+        let alert = match known {
+            Some(known) if is_quiet && self.alerts[known].quiet + dt > ALL_CLEAR => {
+                self.alerts.remove(known);
+                return false;
+            }
+            Some(known) => &mut self.alerts[known],
+            None if is_quiet => return false,
+            None => {
+                self.alerts.push(Alert {
+                    side: fleet.groups[group].side,
+                    group,
+                    threats: Vec::new(),
+                    time_left: 0.0,
+                    answer: Answer::Undecided,
+                    seen: Vec::new(),
+                    quiet: 0.0,
+                });
+                self.alerts.last_mut().expect("just added")
+            }
+        };
+        if is_quiet {
+            alert.quiet += dt;
+            alert.threats.clear();
+            return false;
+        }
+        alert.quiet = 0.0;
+        alert.time_left = threats.iter().map(|t| t.1).fold(f32::MAX, f32::min);
+        if alert.answer == Answer::Wait && ids.iter().any(|id| !alert.seen.contains(id)) {
+            alert.answer = Answer::Undecided;
+        }
+        alert.threats = ids;
+        if let Answer::Prepare(left) = &mut alert.answer {
+            *left = (*left - dt).max(0.0);
+        }
+        alert.answer == Answer::Prepare(0.0)
+    }
+
     /// Is something already on its way to this missile?
-    fn is_covered(&self, missile: u32, projectiles: &Projectiles) -> bool {
+    pub fn is_covered(&self, missile: u32, projectiles: &Projectiles) -> bool {
         let planned = LaunchTarget::Missile(missile);
         self.launches.iter().any(|launch| launch.target == planned)
             || projectiles
@@ -469,7 +575,7 @@ impl FireControl {
                 _ => level + Vec3::Y * 0.8,
             };
             if mount.kind != MountKind::TorpedoTubes {
-                effects.launch(position);
+                effects.launch(position, direction);
             }
             projectiles.launch(
                 side,
@@ -534,7 +640,7 @@ impl FireControl {
                         order.waited = 0.0;
                         let from = origin + rotation * on_ship(mount.position);
                         let forward = Vec3::new(way.x, 0.0, way.y).normalize_or_zero();
-                        effects.muzzle(from + forward * 5.0, munition.warhead);
+                        effects.muzzle(from + forward * 5.0, forward, munition.warhead);
                         projectiles.fire_shell(side, munition.clone(), from, aim, random);
                     }
                 }
@@ -596,8 +702,14 @@ pub fn available(fleet: &Fleet, group: usize, role: Role, place: Vec2) -> Vec<(R
 fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> Vec<Plan> {
     let mut options = Vec::new();
     let place = contact.position;
+    // Large missiles are wasted on small boats, and may find somebody else.
+    let is_boat = contact.class == Some(ShipClass::Fishing);
     // A few missiles would be shot down one by one, so more ships need more.
-    let salvo = 4 + near.saturating_sub(1) * 2;
+    let salvo = if is_boat {
+        1
+    } else {
+        4 + near.saturating_sub(1) * 2
+    };
     let mut missiles = available(fleet, group, Role::AntiShip, place);
     // The seeker has to come close enough to find the ship.
     missiles.retain(|(missile, _)| contact.error < missile.seeker_range);
@@ -611,7 +723,11 @@ fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> 
     let precise = contact.error < GUN_ERROR;
     if precise {
         for (munition, count) in available(fleet, group, Role::Shell, place) {
-            let burst = if munition.warhead < 1.0 { 200 } else { 60 };
+            let burst = match munition.warhead < 1.0 {
+                true => 200,
+                false if is_boat => 20,
+                false => 60,
+            };
             options.push(Plan {
                 munition,
                 count: burst.min(count),
@@ -629,6 +745,14 @@ fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> 
             munition: munition.clone(),
             count: (salvo * 2).min(*count),
         });
+    }
+    if is_boat {
+        let rank = |plan: &Plan| match plan.munition.role {
+            Role::Shell if plan.munition.warhead >= 1.0 => 0,
+            Role::Shell => 1,
+            _ => 2,
+        };
+        options.sort_by_key(rank);
     }
     options
 }

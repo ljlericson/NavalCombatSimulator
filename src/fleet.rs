@@ -8,7 +8,7 @@ use std::{
 
 use glam::Vec2;
 
-use crate::data::{Level, ShipClass, Side};
+use crate::data::{GroupRole, Level, ShipClass, Side};
 use crate::navigation::{Chart, Seabed};
 use crate::orders::{Department, Order, RadarMode, direction};
 use crate::ship::{Detour, KNOT, Pace, Ship, Track, UNDER_KEEL};
@@ -52,6 +52,7 @@ pub struct Group {
     /// How fast the group sails, if all of its ships can.
     pub knots: f32,
     pub side: Side,
+    pub role: GroupRole,
     pub radar: RadarMode,
     /// The contact to attack. Fire control clears it when it is done.
     pub attack: Option<u32>,
@@ -81,6 +82,7 @@ impl Group {
             members,
             knots,
             side: Side::Ally,
+            role: GroupRole::Naval,
             radar: RadarMode::Active,
             attack: None,
             screen: false,
@@ -163,6 +165,7 @@ impl Fleet {
                 taken.radar = group.radar;
             }
             taken.side = group.side;
+            taken.role = group.role;
             taken.name = group.name.clone();
             taken.members.clear();
             self.groups.push(taken);
@@ -199,6 +202,16 @@ impl Fleet {
     /// Which side a ship is on. `None` if it isn't in a group.
     pub fn side_of(&self, ship: usize) -> Option<Side> {
         self.group_of(ship).map(|group| self.groups[group].side)
+    }
+
+    /// What a ship is there for. `None` if it isn't in a group.
+    pub fn role_of(&self, ship: usize) -> Option<GroupRole> {
+        self.group_of(ship).map(|group| self.groups[group].role)
+    }
+
+    /// Does the ship tell everybody where it is?
+    pub fn has_transponder(&self, ship: usize) -> bool {
+        self.role_of(ship) == Some(GroupRole::Merchant)
     }
 
     /// Are there ships of this kind in the group?
@@ -363,7 +376,14 @@ impl Fleet {
 
     pub fn can_escort(&self, group: usize, other: usize) -> bool {
         let side = |group: usize| self.groups.get(group).map(|group| group.side);
-        group != other && side(group) == side(other) && self.center(other).is_some()
+        let is_naval = self.groups.get(group).is_some_and(|g| g.role.is_naval());
+        // Merchant ships are spread over the whole lane, with no middle to guard.
+        let guarded = self.groups.get(other).is_some_and(|g| g.role.is_naval());
+        is_naval
+            && guarded
+            && group != other
+            && side(group) == side(other)
+            && self.center(other).is_some()
     }
 
     /// How the ships of a group move on average: where to, and the direction.
@@ -479,8 +499,31 @@ impl Fleet {
             .unwrap_or(center)
     }
 
+    /// Merchant ships have been on their way since long before the battle.
+    pub fn start_merchants(&mut self) {
+        for group in &self.groups {
+            if group.role != GroupRole::Merchant || group.orders().next().is_none() {
+                continue;
+            }
+            for &ship in &group.members {
+                let ship = &mut self.ships[ship];
+                ship.speed = ship.top_speed().min(group.knots * KNOT);
+            }
+        }
+    }
+
     fn move_ships(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) {
-        for group in self.groups.iter().filter(|g| g.escorting().is_none()) {
+        // Fishing vessels go at their own pace: see `traffic.rs`.
+        let together =
+            |group: &&Group| group.escorting().is_none() && group.role != GroupRole::Fishing;
+        for group in self.groups.iter().filter(together) {
+            if group.role == GroupRole::Merchant {
+                for &member in &group.members {
+                    let ship = &mut self.ships[member];
+                    ship.ordered_speed = ship.top_speed().min(group.knots * KNOT);
+                }
+                continue;
+            }
             let members = group.members.iter();
             let speed = members
                 .map(|&i| self.ships[i].top_speed())
@@ -656,6 +699,7 @@ mod tests {
         wave_length: 10.0,
         wave_height: 0.1,
         time: 0.0,
+        ripples: &[],
     };
 
     fn fleet(positions: &[[f32; 2]]) -> Fleet {
