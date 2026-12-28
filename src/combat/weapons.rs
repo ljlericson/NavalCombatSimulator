@@ -1,0 +1,353 @@
+//! What ships fight with. `assets/weapons.json` describes the munitions and
+//! mounts; each ship.json lists which mounts a ship has and what is in them.
+
+use std::{collections::BTreeMap, path::Path, rc::Rc};
+
+use anyhow::{Context, ensure};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::data::{ShipDef, read_json};
+
+const WEAPONS_FILE: &str = "assets/weapons.json";
+
+/// What a munition is for. This decides how it moves and when it is offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// A missile that skims the sea and finds its target by itself.
+    AntiShip,
+    /// A missile that shoots down other missiles.
+    Interceptor,
+    Torpedo,
+    Shell,
+    /// Rounds for the automatic last line of defence.
+    CloseIn,
+}
+
+/// One type of missile, torpedo or shell. Metres, seconds and kilograms.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Munition {
+    /// Its key in the file.
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    pub range: f32,
+    #[serde(default)]
+    pub min_range: f32,
+    pub speed: f32,
+    /// Height at which it flies to the target.
+    #[serde(default)]
+    pub altitude: f32,
+    #[serde(default)]
+    pub warhead: f32,
+    /// Distance at which it can find a target by itself.
+    #[serde(default)]
+    pub seeker_range: f32,
+    /// Of those that arrive.
+    #[serde(default = "one")]
+    pub hit_chance: f32,
+    /// How many fit into one launch cell.
+    #[serde(default = "one_round")]
+    pub per_cell: u32,
+    /// How far shells stray, as a share of the distance.
+    #[serde(default)]
+    pub spread: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountKind {
+    Gun,
+    Ciws,
+    Vls,
+    Launcher,
+    TorpedoTubes,
+}
+
+/// A type of gun or launcher.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MountDef {
+    pub name: String,
+    pub kind: MountKind,
+    /// Rounds per minute.
+    pub rate: f32,
+    /// Only for CIWS: the chance to stop a missile in each second.
+    #[serde(default)]
+    pub stopping_power: f32,
+    /// Ids of the munitions that fit.
+    pub accepts: Vec<String>,
+}
+
+/// A mount on a ship, as written in ship.json.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponDef {
+    pub mount: String,
+    /// The name of the mount type if absent.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Metres `[starboard, up, forward]` from the middle of the waterline.
+    pub position: [f32; 3],
+    /// Resting direction. 0 is the bow, 90 is starboard.
+    #[serde(default)]
+    pub facing: f32,
+    /// Total angle it can turn through, centred on `facing`.
+    #[serde(default = "all_round")]
+    pub arc: f32,
+    /// Cells, tubes or rounds.
+    pub capacity: u32,
+    /// Munition ids and how many of each.
+    pub load: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RadarDef {
+    pub name: String,
+    /// Of the antenna above the sea. Decides how far away the horizon is.
+    pub height: f32,
+    pub range: f32,
+    /// Interceptors that it can guide at the same time. This is what makes
+    /// large salvos hard to stop.
+    #[serde(default = "default_channels")]
+    pub channels: u32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+fn default_channels() -> u32 {
+    2
+}
+
+fn one_round() -> u32 {
+    1
+}
+
+fn all_round() -> f32 {
+    360.0
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WeaponsFile {
+    munitions: BTreeMap<String, Munition>,
+    mounts: BTreeMap<String, MountDef>,
+}
+
+/// Every type of weapon.
+#[derive(Default)]
+pub struct Arsenal {
+    munitions: BTreeMap<String, Rc<Munition>>,
+    mounts: BTreeMap<String, MountDef>,
+}
+
+/// A mount on a ship in the game.
+#[derive(Clone, Debug)]
+pub struct Mount {
+    pub name: String,
+    pub kind: MountKind,
+    /// As in `WeaponDef`.
+    pub position: Vec3,
+    /// Radians.
+    pub facing: f32,
+    pub arc: f32,
+    /// Seconds between rounds.
+    pub interval: f32,
+    pub stopping_power: f32,
+    /// What is left.
+    pub load: Vec<(Rc<Munition>, u32)>,
+    /// Seconds until it can fire again.
+    pub cooldown: f32,
+    pub working: bool,
+}
+
+/// Everything on a ship that matters in a fight.
+#[derive(Clone, Default)]
+pub struct Equipment {
+    pub mounts: Vec<Mount>,
+    pub radar: Option<RadarDef>,
+}
+
+impl Arsenal {
+    pub fn load() -> anyhow::Result<Self> {
+        let file: WeaponsFile = read_json(Path::new(WEAPONS_FILE))?;
+        for (id, mount) in &file.mounts {
+            ensure!(mount.rate > 0.0, "{WEAPONS_FILE}: {id} needs a rate");
+            for munition in &mount.accepts {
+                let known = file.munitions.contains_key(munition);
+                ensure!(known, "{WEAPONS_FILE}: {id} accepts unknown '{munition}'");
+            }
+        }
+        for (id, munition) in &file.munitions {
+            let valid = munition.speed > 0.0 && munition.range > 0.0 && munition.per_cell > 0;
+            ensure!(valid, "{WEAPONS_FILE}: {id} needs speed, range, per_cell");
+        }
+        let munitions = file.munitions.into_iter().map(|(id, mut munition)| {
+            munition.id = id.clone();
+            (id, Rc::new(munition))
+        });
+        Ok(Self {
+            munitions: munitions.collect(),
+            mounts: file.mounts,
+        })
+    }
+
+    #[cfg(test)]
+    pub fn munition(&self, id: &str) -> Rc<Munition> {
+        self.munitions[id].clone()
+    }
+
+    /// Fails if the ship asks for something that doesn't exist or fit.
+    pub fn equip(&self, ship: &ShipDef) -> anyhow::Result<Equipment> {
+        let mounts = ship
+            .weapons
+            .iter()
+            .map(|weapon| {
+                self.mount(weapon)
+                    .with_context(|| format!("{}: {}", ship.name, weapon.mount))
+            })
+            .collect::<anyhow::Result<_>>()?;
+        Ok(Equipment {
+            mounts,
+            radar: ship.radar.clone(),
+        })
+    }
+
+    fn mount(&self, weapon: &WeaponDef) -> anyhow::Result<Mount> {
+        let definition = self
+            .mounts
+            .get(&weapon.mount)
+            .context("there is no such mount in weapons.json")?;
+        let mut load = Vec::new();
+        let mut used = 0;
+        for (id, &count) in &weapon.load {
+            ensure!(definition.accepts.contains(id), "'{id}' doesn't fit");
+            let munition = &self.munitions[id];
+            used += count.div_ceil(munition.per_cell);
+            load.push((munition.clone(), count));
+        }
+        ensure!(
+            used <= weapon.capacity,
+            "the load takes {used} of {} places",
+            weapon.capacity
+        );
+        Ok(Mount {
+            name: weapon.name.clone().unwrap_or(definition.name.clone()),
+            kind: definition.kind,
+            position: weapon.position.into(),
+            facing: weapon.facing.to_radians(),
+            arc: weapon.arc.to_radians(),
+            interval: 60.0 / definition.rate,
+            stopping_power: definition.stopping_power,
+            load,
+            cooldown: 0.0,
+            working: true,
+        })
+    }
+}
+
+impl Mount {
+    pub fn rounds(&self, munition: &str) -> u32 {
+        let load = self.load.iter().filter(|(m, _)| m.id == munition);
+        load.map(|(_, count)| count).sum()
+    }
+
+    /// Fire one round if possible.
+    pub fn fire(&mut self, munition: &str) -> bool {
+        if !self.working || self.cooldown > 0.0 {
+            return false;
+        }
+        let entry = self.load.iter_mut().find(|(m, _)| m.id == munition);
+        let Some((_, count)) = entry.filter(|(_, count)| *count > 0) else {
+            return false;
+        };
+        *count -= 1;
+        self.cooldown = self.interval;
+        true
+    }
+
+    /// Can it turn to this direction, in radians from the bow?
+    pub fn covers(&self, direction: f32) -> bool {
+        use std::f32::consts::{PI, TAU};
+        let off = (direction - self.facing + PI).rem_euclid(TAU) - PI;
+        off.abs() <= self.arc * 0.5 + 0.001
+    }
+}
+
+impl Equipment {
+    /// Rounds that can still be fired.
+    pub fn rounds(&self, munition: &str) -> u32 {
+        let working = self.mounts.iter().filter(|mount| mount.working);
+        working.map(|mount| mount.rounds(munition)).sum()
+    }
+
+    /// Everything that is still on board and can be fired.
+    pub fn stores(&self) -> Vec<(Rc<Munition>, u32)> {
+        let mut stores: Vec<(Rc<Munition>, u32)> = Vec::new();
+        for mount in self.mounts.iter().filter(|mount| mount.working) {
+            for (munition, count) in &mount.load {
+                match stores.iter_mut().find(|(m, _)| m.id == munition.id) {
+                    Some((_, total)) => *total += count,
+                    None => stores.push((munition.clone(), *count)),
+                }
+            }
+        }
+        stores.retain(|(_, count)| *count > 0);
+        stores
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mounts_only_take_what_fits() {
+        let arsenal = Arsenal::load().unwrap();
+        let mut weapon = WeaponDef {
+            mount: "mk41".into(),
+            name: None,
+            position: [0.0; 3],
+            facing: 0.0,
+            arc: 360.0,
+            capacity: 4,
+            load: BTreeMap::from([("essm".into(), 13), ("sm2".into(), 0)]),
+        };
+        // Thirteen take four cells, because four share one.
+        assert!(arsenal.mount(&weapon).is_ok());
+        weapon.load.insert("sm2".into(), 1);
+        assert!(arsenal.mount(&weapon).is_err());
+        weapon.load = BTreeMap::from([("harpoon".into(), 1)]);
+        assert!(arsenal.mount(&weapon).is_err());
+        weapon.mount = "slingshot".into();
+        assert!(arsenal.mount(&weapon).is_err());
+    }
+
+    #[test]
+    fn firing_uses_rounds_and_takes_time() {
+        let arsenal = Arsenal::load().unwrap();
+        let weapon = WeaponDef {
+            mount: "mk141".into(),
+            name: None,
+            position: [0.0; 3],
+            facing: 90.0,
+            arc: 180.0,
+            capacity: 8,
+            load: BTreeMap::from([("harpoon".into(), 2)]),
+        };
+        let mut mount = arsenal.mount(&weapon).unwrap();
+        assert!(mount.fire("harpoon"));
+        assert!(!mount.fire("harpoon"));
+        mount.cooldown = 0.0;
+        assert!(mount.fire("harpoon"));
+        mount.cooldown = 0.0;
+        assert!(!mount.fire("harpoon"));
+        assert!(mount.covers(0.1) && mount.covers(3.0) && !mount.covers(-0.1));
+    }
+}

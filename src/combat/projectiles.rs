@@ -1,0 +1,630 @@
+//! Everything in the air or water on its way to a target.
+
+use std::rc::Rc;
+
+use glam::{Quat, Vec2, Vec3};
+
+use crate::combat::damage::Hit;
+use crate::combat::random::Random;
+use crate::combat::sensors;
+use crate::combat::weapons::{MountKind, Munition, Role};
+use crate::data::Side;
+use crate::effects::Effects;
+use crate::fleet::Fleet;
+use crate::navigation::Seabed;
+use crate::ship::Ship;
+
+/// Missiles climb out of their launcher for this long before they turn.
+const BOOST: f32 = 1.2;
+/// Metres that a missile keeps above land.
+const TERRAIN_CLEARANCE: f32 = 40.0;
+/// Metres to search beyond the place where the target should have been.
+const SEARCH: f32 = 9000.0;
+const TORPEDO_DEPTH: f32 = 6.0;
+/// Seconds after which a missile that isn't seen any more is forgotten.
+const FORGET: f32 = 8.0;
+const GRAVITY: f32 = 9.81;
+
+#[derive(Clone, Debug)]
+pub enum Target {
+    Ship {
+        /// Where the ship should be by now, and how it moves.
+        aim: Vec2,
+        velocity: Vec2,
+        /// The ship that the seeker has found, which may be another one.
+        locked: Option<usize>,
+    },
+    /// The id of another projectile.
+    Missile(u32),
+}
+
+pub struct Projectile {
+    pub id: u32,
+    pub side: Side,
+    /// The ship that launched it.
+    pub by: usize,
+    pub munition: Rc<Munition>,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub target: Target,
+    age: f32,
+    flown: f32,
+    /// Metres flown since passing the place to search.
+    passed: Option<f32>,
+    /// Decided at launch, so that nothing depends on the size of time steps.
+    will_miss: bool,
+    /// Seconds since each side noticed it.
+    noticed: [f32; 2],
+    next_puff: f32,
+}
+
+struct Shell {
+    side: Side,
+    munition: Rc<Munition>,
+    from: Vec3,
+    to: Vec2,
+    age: f32,
+    flight_time: f32,
+}
+
+#[derive(Default)]
+pub struct Projectiles {
+    pub flying: Vec<Projectile>,
+    shells: Vec<Shell>,
+    last_id: u32,
+}
+
+/// Something that happened to a projectile.
+pub enum Impact {
+    Ship {
+        ship: usize,
+        hit: Hit,
+        munition: Rc<Munition>,
+        by: Side,
+    },
+    /// A missile of this side was shot down.
+    ShotDown { side: Side },
+}
+
+impl Projectile {
+    /// Has its own seeker been switched on?
+    pub fn is_homing(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Ship {
+                locked: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub fn is_noticed_by(&self, side: Side) -> bool {
+        self.noticed[side as usize] < FORGET
+    }
+
+    /// Dangerous to ships?
+    pub fn is_attack(&self) -> bool {
+        self.munition.role != Role::Interceptor
+    }
+
+    pub fn flat(&self) -> Vec2 {
+        Vec2::new(self.position.x, self.position.z)
+    }
+}
+
+impl Projectiles {
+    /// Launch from the ship `by`. `direction` is where the launcher points.
+    /// Upright ones point up.
+    #[allow(clippy::too_many_arguments, reason = "all of it is needed")]
+    pub fn launch(
+        &mut self,
+        side: Side,
+        by: usize,
+        munition: Rc<Munition>,
+        position: Vec3,
+        direction: Vec3,
+        target: Target,
+        random: &mut Random,
+    ) {
+        self.last_id += 1;
+        let will_miss = !random.chance(munition.hit_chance);
+        let start = if munition.role == Role::Torpedo {
+            munition.speed
+        } else {
+            35.0
+        };
+        self.flying.push(Projectile {
+            id: self.last_id,
+            side,
+            by,
+            munition,
+            position,
+            velocity: direction.normalize_or(Vec3::Y) * start,
+            target,
+            age: 0.0,
+            flown: 0.0,
+            passed: None,
+            will_miss,
+            noticed: [f32::MAX; 2],
+            next_puff: 0.0,
+        });
+    }
+
+    pub fn fire_shell(
+        &mut self,
+        side: Side,
+        munition: Rc<Munition>,
+        from: Vec3,
+        aim: Vec2,
+        random: &mut Random,
+    ) {
+        let distance = Vec2::new(from.x, from.z).distance(aim);
+        let stray = munition.spread * distance;
+        let to = aim + Vec2::new(random.spread(), random.spread()) * stray;
+        self.shells.push(Shell {
+            side,
+            flight_time: (distance / munition.speed).max(0.1),
+            munition,
+            from,
+            to,
+            age: 0.0,
+        });
+    }
+
+    /// Interceptors that a ship is guiding right now.
+    pub fn guided_by(&self, ship: usize) -> u32 {
+        let guided = self.flying.iter();
+        let guided = guided.filter(|p| p.by == ship && !p.is_attack());
+        guided.count() as u32
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Projectile> {
+        self.flying.iter().find(|p| p.id == id)
+    }
+
+    /// Let both sides look for missiles. `dt` is the time since the last look.
+    /// Returns true for a side that noticed its first attack in a while.
+    pub fn look(&mut self, dt: f32, fleet: &Fleet, seabed: &Seabed) {
+        for projectile in &mut self.flying {
+            projectile.noticed[projectile.side as usize] = 0.0; // its own
+            let other = projectile.side.other();
+            projectile.noticed[other as usize] += dt;
+            if sensors::notices(other, projectile, fleet, seabed) {
+                projectile.noticed[other as usize] = 0.0;
+            }
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        dt: f32,
+        fleet: &Fleet,
+        seabed: &Seabed,
+        effects: &mut Effects,
+        random: &mut Random,
+    ) -> Vec<Impact> {
+        let mut impacts = Vec::new();
+        let others: Vec<(u32, Vec3, Vec3)> = self
+            .flying
+            .iter()
+            .map(|p| (p.id, p.position, p.velocity))
+            .collect();
+        let mut shot_down = Vec::new();
+        self.flying.retain_mut(|projectile| {
+            projectile.age += dt;
+            let keep = match projectile.target {
+                Target::Missile(id) => {
+                    let target = others.iter().find(|other| other.0 == id);
+                    let target = target.filter(|_| !shot_down.contains(&id));
+                    match projectile.chase(dt, target, effects) {
+                        Chase::Flying => true,
+                        Chase::Reached => {
+                            effects.explosion(projectile.position, 12.0);
+                            if !projectile.will_miss {
+                                shot_down.push(id);
+                            }
+                            false
+                        }
+                        Chase::Over => {
+                            effects.explosion(projectile.position, 6.0);
+                            false
+                        }
+                    }
+                }
+                Target::Ship { .. } => {
+                    projectile.seek(dt, fleet, seabed, effects, &mut impacts, random)
+                }
+            };
+            keep && projectile.position.is_finite()
+        });
+        self.flying.retain(|projectile| {
+            let hit = shot_down.contains(&projectile.id);
+            if hit {
+                let side = projectile.side;
+                impacts.push(Impact::ShotDown { side });
+            }
+            !hit
+        });
+        self.shells.retain_mut(|shell| {
+            shell.age += dt;
+            if shell.age < shell.flight_time {
+                effects.shell(shell.position(), dt);
+                return true;
+            }
+            shell.land(fleet, effects, &mut impacts);
+            false
+        });
+        impacts
+    }
+
+    /// CIWS mounts fire by themselves at anything that gets too close.
+    pub fn close_in_defence(
+        &mut self,
+        dt: f32,
+        fleet: &mut Fleet,
+        effects: &mut Effects,
+        random: &mut Random,
+    ) -> Vec<Impact> {
+        let mut impacts = Vec::new();
+        if self
+            .flying
+            .iter()
+            .all(|p| p.munition.role != Role::AntiShip)
+        {
+            return impacts;
+        }
+        for index in 0..fleet.ships.len() {
+            let Some(side) = fleet.side_of(index) else {
+                continue;
+            };
+            let ship = &mut fleet.ships[index];
+            if ship.damage.is_lost() {
+                continue;
+            }
+            let (place, rotation) = (ship.world_position(), ship.world_rotation());
+            let heading = ship.heading;
+            for mount in &mut ship.equipment.mounts {
+                if mount.kind != MountKind::Ciws || !mount.working {
+                    continue;
+                }
+                let from = place + rotation * on_ship(mount.position);
+                let Some((munition, rounds)) = mount.load.first_mut() else {
+                    continue;
+                };
+                let range = munition.range;
+                if *rounds == 0 {
+                    continue;
+                }
+                let target = self
+                    .flying
+                    .iter()
+                    .filter(|p| p.side != side && p.munition.role == Role::AntiShip)
+                    .filter(|p| p.position.distance(from) < range)
+                    .min_by(|a, b| {
+                        let distance = |p: &Projectile| p.position.distance_squared(from);
+                        distance(a).total_cmp(&distance(b))
+                    });
+                let Some(target) = target else {
+                    continue;
+                };
+                let way = target.position - from;
+                let covered = mount.covers(way.x.atan2(-way.z) - heading);
+                if !covered {
+                    continue;
+                }
+                // The rate is far higher than the number of time steps.
+                let used = (dt / mount.interval).round().max(1.0) as u32;
+                mount.load[0].1 = mount.load[0].1.saturating_sub(used);
+                effects.tracer(from, target.position, random);
+                if random.chance(mount.stopping_power * dt) {
+                    let id = target.id;
+                    effects.explosion(target.position, 14.0);
+                    impacts.push(Impact::ShotDown { side: target.side });
+                    self.flying.retain(|p| p.id != id);
+                }
+            }
+        }
+        impacts
+    }
+}
+
+enum Chase {
+    Flying,
+    Reached,
+    Over,
+}
+
+impl Projectile {
+    fn speed_now(&self) -> f32 {
+        // Missiles need a few seconds to get going.
+        let acceleration = self.munition.speed / 4.0;
+        (35.0 + acceleration * self.age).min(self.munition.speed)
+    }
+
+    fn advance(&mut self, dt: f32, wanted: Vec3, turn: f32) {
+        let speed = self.speed_now();
+        let direction = turn_towards(self.velocity, wanted, turn * dt);
+        self.velocity = direction * speed;
+        self.position += self.velocity * dt;
+        self.flown += speed * dt;
+    }
+
+    fn smoke(&mut self, dt: f32, effects: &mut Effects) {
+        effects.flame(self.position, self.velocity, dt);
+        self.next_puff -= self.velocity.length() * dt;
+        if self.next_puff <= 0.0 {
+            // Boosters smoke a lot, cruise engines hardly at all.
+            let boosting = self.age < 6.0 || self.munition.role == Role::Interceptor;
+            self.next_puff = if boosting { 8.0 } else { 60.0 };
+            effects.puff(self.position, if boosting { 1.0 } else { 0.25 });
+        }
+    }
+
+    /// An interceptor going after a missile.
+    fn chase(
+        &mut self,
+        dt: f32,
+        target: Option<&(u32, Vec3, Vec3)>,
+        effects: &mut Effects,
+    ) -> Chase {
+        let Some((_, position, velocity)) = target else {
+            return Chase::Over;
+        };
+        if self.flown > self.munition.range {
+            return Chase::Over;
+        }
+        let way = *position - self.position;
+        let closing = (*velocity - self.velocity).length();
+        if self.age > BOOST && way.length() < (closing * dt * 1.5).max(20.0) {
+            self.position = *position;
+            return Chase::Reached;
+        }
+        let time = way.length() / closing.max(100.0);
+        let wanted = if self.age < BOOST {
+            Vec3::Y
+        } else {
+            let lead = way + *velocity * time;
+            // Don't fly into the sea on the way to a low target.
+            let low = self.position.y < 30.0 && way.length() > 2000.0;
+            if low {
+                lead.with_y(lead.y.max(0.0))
+            } else {
+                lead
+            }
+        };
+        self.advance(dt, wanted, 1.6);
+        self.position.y = self.position.y.max(2.0);
+        self.smoke(dt, effects);
+        Chase::Flying
+    }
+
+    /// A missile or torpedo looking for a ship. Returns false when it is gone.
+    fn seek(
+        &mut self,
+        dt: f32,
+        fleet: &Fleet,
+        seabed: &Seabed,
+        effects: &mut Effects,
+        impacts: &mut Vec<Impact>,
+        random: &mut Random,
+    ) -> bool {
+        let is_torpedo = self.munition.role == Role::Torpedo;
+        let here = self.flat();
+        let heading = Vec2::new(self.velocity.x, self.velocity.z).normalize_or_zero();
+        let Target::Ship {
+            aim,
+            velocity,
+            locked,
+        } = &mut self.target
+        else {
+            return false;
+        };
+        *aim += *velocity * dt;
+        if locked.is_some_and(|ship| fleet.ships[ship].damage.is_lost()) {
+            *locked = None;
+        }
+        let ready = self.age > BOOST * 3.0 || is_torpedo;
+        if locked.is_none() && ready && here.distance(*aim) < self.munition.seeker_range {
+            let height = self.position.y.max(8.0);
+            let found = fleet.ships.iter().enumerate().filter(|(index, ship)| {
+                let way = ship.position - here;
+                fleet.side_of(*index) == Some(self.side.other())
+                    && !ship.damage.is_lost()
+                    && way.length() < self.munition.seeker_range
+                    && heading.dot(way.normalize_or_zero()) > 0.6
+                    && (is_torpedo
+                        || sensors::is_clear(
+                            seabed,
+                            here.extend(height),
+                            ship.position.extend(15.0),
+                        ))
+            });
+            *locked = found
+                .min_by(|a, b| {
+                    let distance = |ship: &Ship| ship.position.distance_squared(*aim);
+                    distance(a.1).total_cmp(&distance(b.1))
+                })
+                .map(|(index, _)| index);
+        }
+
+        let mut to_target = f32::MAX;
+        let goal = match *locked {
+            Some(index) => {
+                let ship = &fleet.ships[index];
+                to_target = here.distance(ship.position);
+                let time = to_target / self.munition.speed;
+                Some(ship.position + ship.forward() * ship.speed * time.min(60.0))
+            }
+            None => (self.passed.is_none()).then_some(*aim),
+        };
+        if locked.is_some() {
+            self.passed = None;
+        } else if self.passed.is_none() && here.distance(*aim) < 400.0 {
+            self.passed = Some(self.flown);
+        }
+        let spent = self
+            .passed
+            .is_some_and(|passed| self.flown - passed > SEARCH.min(self.munition.range));
+        if spent || self.flown > self.munition.range {
+            effects.splash(self.position.with_y(0.0), 8.0);
+            return false;
+        }
+
+        let towards = goal.map_or(heading, |goal| (goal - here).normalize_or(heading));
+        if is_torpedo {
+            self.advance(dt, Vec3::new(towards.x, 0.0, towards.y), 0.18);
+            self.position.y = -TORPEDO_DEPTH;
+            self.next_puff -= dt;
+            if self.next_puff <= 0.0 {
+                self.next_puff = 0.5;
+                effects.bubbles(self.position.with_y(0.3));
+            }
+        } else {
+            let boosting = self.age < BOOST;
+            let wanted = if boosting {
+                self.velocity.with_y(self.velocity.y.max(20.0))
+            } else {
+                let ground = [0.0, 300.0, 700.0, 1200.0]
+                    .iter()
+                    .filter_map(|ahead| seabed.height(here + heading * *ahead))
+                    .fold(f32::MIN, f32::max);
+                let over_land = if ground > 0.0 {
+                    ground + TERRAIN_CLEARANCE
+                } else {
+                    0.0
+                };
+                let altitude = self.munition.altitude.max(over_land);
+                let slope = ((altitude - self.position.y) / 250.0).clamp(-0.4, 0.8);
+                Vec3::new(towards.x, slope, towards.y)
+            };
+            // The booster can turn sharply; wings can't.
+            let turn = if self.age < 5.0 { 1.2 } else { 0.35 };
+            self.advance(dt, wanted, turn);
+            let lowest = self.munition.altitude * 0.7;
+            if self.age > BOOST {
+                self.position.y = self.position.y.max(lowest);
+            }
+            self.smoke(dt, effects);
+        }
+
+        let ground = seabed.height(self.flat()).unwrap_or(f32::MIN);
+        if ground > self.position.y {
+            effects.explosion(self.position, 15.0);
+            return false;
+        }
+        if self.will_miss && to_target < 120.0 {
+            effects.splash(self.position.with_y(0.0), 14.0);
+            return false;
+        }
+        if let Target::Ship {
+            locked: Some(index),
+            ..
+        } = self.target
+        {
+            let ship = &fleet.ships[index];
+            let step = self.velocity * dt;
+            // Look at the middle of the step too, or fast missiles skip hulls.
+            let touched = [0.5, 1.0].iter().find_map(|share| {
+                let at = self.position - step * (1.0 - share);
+                place_on_ship(ship, Vec2::new(at.x, at.z), 2.0)
+            });
+            if let Some((along, across)) = touched {
+                let height = if is_torpedo { 0.5 } else { 5.0 };
+                let at = Vec3::new(self.position.x, height, self.position.z);
+                effects.explosion(at, 22.0);
+                if is_torpedo {
+                    effects.splash(at, 30.0);
+                }
+                let across = if across == 0.0 {
+                    random.spread()
+                } else {
+                    across
+                };
+                impacts.push(Impact::Ship {
+                    ship: index,
+                    hit: Hit {
+                        warhead: self.munition.warhead,
+                        below_water: is_torpedo,
+                        along,
+                        across,
+                    },
+                    munition: self.munition.clone(),
+                    by: self.side,
+                });
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl Shell {
+    fn position(&self) -> Vec3 {
+        let share = self.age / self.flight_time;
+        let to = Vec3::new(self.to.x, 0.0, self.to.y);
+        // The height of a thrown object is a parabola.
+        let rise = 0.5 * GRAVITY * self.age * (self.flight_time - self.age);
+        self.from.lerp(to, share) + Vec3::Y * rise
+    }
+
+    fn land(&self, fleet: &Fleet, effects: &mut Effects, impacts: &mut Vec<Impact>) {
+        let small = self.munition.warhead < 1.0;
+        let struck = fleet.ships.iter().enumerate().find_map(|(index, ship)| {
+            if fleet.side_of(index) != Some(self.side.other()) || ship.damage.is_lost() {
+                return None;
+            }
+            // Shells come in at an angle, so they also hit what stands up.
+            place_on_ship(ship, self.to, 6.0).map(|place| (index, place))
+        });
+        let at = Vec3::new(self.to.x, 0.0, self.to.y);
+        let Some((ship, (along, across))) = struck else {
+            effects.splash(at, if small { 1.0 } else { 6.0 });
+            return;
+        };
+        effects.explosion(at.with_y(8.0), if small { 1.0 } else { 6.0 });
+        impacts.push(Impact::Ship {
+            ship,
+            hit: Hit {
+                warhead: self.munition.warhead,
+                below_water: false,
+                along,
+                across,
+            },
+            munition: self.munition.clone(),
+            by: self.side,
+        });
+    }
+}
+
+/// From `[starboard, up, forward]` to the axes of a ship that points north.
+pub fn on_ship(position: Vec3) -> Vec3 {
+    Vec3::new(position.x, position.y, -position.z)
+}
+
+/// Metres towards the bow and starboard from the middle of the ship, if the
+/// place is within the hull.
+fn place_on_ship(ship: &Ship, place: Vec2, margin: f32) -> Option<(f32, f32)> {
+    let way = place - ship.position;
+    let forward = ship.forward();
+    let along = way.dot(forward);
+    let across = forward.perp_dot(way);
+    let inside = along.abs() < ship.hull.length * 0.5 + margin
+        && across.abs() < ship.hull.beam * 0.5 + margin;
+    inside.then_some((along, across))
+}
+
+/// A direction of length 1, turned by at most `angle` radians.
+fn turn_towards(from: Vec3, to: Vec3, angle: f32) -> Vec3 {
+    let from = from.normalize_or(Vec3::Y);
+    let to = to.normalize_or(from);
+    let between = from.angle_between(to);
+    if between <= angle {
+        return to;
+    }
+    // Opposite directions have no unique way around; any will do.
+    let axis = from
+        .cross(to)
+        .try_normalize()
+        .unwrap_or(from.any_orthonormal_vector());
+    (Quat::from_axis_angle(axis, angle) * from).normalize()
+}

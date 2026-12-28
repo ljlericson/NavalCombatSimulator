@@ -1,18 +1,21 @@
 //! The developer menu: edits a level and saves it. The level is the only thing
 //! it changes; the app then rebuilds the scene from it, exactly as it would
-//! from a file.
+//! from a file. Orders and the ships of a group are in `command.rs`.
 
 use egui::{Color32, ComboBox, DragValue, Slider, Ui};
 use glam::Vec2;
 
+use crate::combat::scenario::{Goal, GoalDef, Mode, Zone};
+use crate::command::Command;
 use crate::data::{
-    self, Catalog, LandPlacement, Level, ShipPlacement, level_names, level_path, limits, slug,
+    self, Catalog, LandPlacement, Level, ShipPlacement, Side, level_names, level_path, limits, slug,
 };
+use crate::orders::RadarMode;
 use crate::scene::Scene;
 use crate::settings::Graphics;
 
 /// Distance from which "Go to" looks at a ship.
-const VISIT_DISTANCE: f32 = 320.0;
+pub const VISIT_DISTANCE: f32 = 320.0;
 
 pub struct DevMenu {
     pub visible: bool,
@@ -32,14 +35,33 @@ pub struct DevMenu {
 }
 
 /// What the app has to do after the menu was used.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Later ones include the earlier ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Change {
     #[default]
     None,
+    /// Update the surroundings and naval groups, while ships carry on.
+    Live,
     /// Rebuild the scene, but leave the camera alone.
     Edited,
     /// Rebuild the scene and go to its starting point.
     Opened,
+}
+
+impl Change {
+    pub fn between(before: &Level, after: &Level) -> Self {
+        let same_ships = before.ships.len() == after.ships.len()
+            && before.ships.iter().zip(&after.ships).all(|(a, b)| {
+                a.ship == b.ship && a.position == b.position && a.heading == b.heading
+            });
+        if !same_ships || before.land != after.land {
+            Self::Edited
+        } else if before != after {
+            Self::Live
+        } else {
+            Self::None
+        }
+    }
 }
 
 impl DevMenu {
@@ -66,6 +88,7 @@ impl DevMenu {
         context: &egui::Context,
         catalog: &Catalog,
         scene: &mut Scene,
+        command: &mut Command,
         frame_seconds: f32,
     ) -> Change {
         if !self.visible {
@@ -73,6 +96,7 @@ impl DevMenu {
         }
         let before = self.level.clone();
         let mut opened = false;
+        let mut restart = false;
         egui::Window::new("Level editor")
             .default_pos([12.0, 12.0])
             .default_width(340.0)
@@ -81,6 +105,7 @@ impl DevMenu {
             .show(context, |ui| {
                 opened = self.file_section(ui);
                 self.messages(ui);
+                restart = time_controls(ui, scene);
                 ui.separator();
                 egui::CollapsingHeader::new("Sea and weather")
                     .default_open(true)
@@ -88,7 +113,14 @@ impl DevMenu {
                 egui::CollapsingHeader::new(format!("Ships ({})", self.level.ships.len()))
                     .id_salt("ships")
                     .default_open(true)
-                    .show(ui, |ui| self.ship_section(ui, catalog, scene));
+                    .show(ui, |ui| self.ship_section(ui, catalog, scene, command));
+                egui::CollapsingHeader::new(format!("Naval groups ({})", self.level.groups.len()))
+                    .id_salt("groups")
+                    .default_open(true)
+                    .show(ui, |ui| self.group_section(ui, command));
+                egui::CollapsingHeader::new("Battle")
+                    .default_open(true)
+                    .show(ui, |ui| self.battle_section(ui, scene));
                 egui::CollapsingHeader::new(format!("Land ({})", self.level.land.len()))
                     .id_salt("land")
                     .default_open(true)
@@ -103,10 +135,10 @@ impl DevMenu {
             });
         if opened {
             Change::Opened
-        } else if self.level != before {
+        } else if restart {
             Change::Edited
         } else {
-            Change::None
+            Change::between(&before, &self.level)
         }
     }
 
@@ -231,7 +263,13 @@ impl DevMenu {
         );
     }
 
-    fn ship_section(&mut self, ui: &mut Ui, catalog: &Catalog, scene: &mut Scene) {
+    fn ship_section(
+        &mut self,
+        ui: &mut Ui,
+        catalog: &Catalog,
+        scene: &mut Scene,
+        command: &mut Command,
+    ) {
         let mut remove = None;
         for (index, placement) in self.level.ships.iter_mut().enumerate() {
             let ship = catalog.ships.get(&placement.ship);
@@ -258,16 +296,21 @@ impl DevMenu {
                         ui.colored_label(WARNING, "Aground: the water is too shallow here");
                     }
                     if let Some(ship) = ship {
-                        ui.weak(format!("{} guns", ship.guns.len()))
+                        ui.weak(format!("{} weapons", ship.weapons.len()))
                             .on_hover_ui(|ui| {
-                                for gun in &ship.guns {
-                                    ui.label(format!("{}: {}° arc", gun.name, gun.arc));
+                                for gun in &ship.weapons {
+                                    let name = gun.name.as_ref().unwrap_or(&gun.mount);
+                                    ui.label(format!("{name}: {}° arc", gun.arc));
                                 }
                             });
                     }
                     ui.horizontal(|ui| {
                         if ui.button("Go to").clicked() {
-                            scene.camera.visit(at, VISIT_DISTANCE);
+                            let ships = &scene.fleet.ships;
+                            let sailing = ships.iter().find(|s| s.placement == index);
+                            let now = sailing.map_or(at, |s| s.position);
+                            scene.camera.visit(now, VISIT_DISTANCE);
+                            command.select_ship(index);
                         }
                         if ui.button("Move to view").clicked() {
                             placement.position = rounded(scene.camera.sea_in_view());
@@ -291,8 +334,170 @@ impl DevMenu {
                 ship: id.clone(),
                 position: rounded(scene.camera.sea_in_view()),
                 heading: 0.0,
+                group: None,
             });
         }
+    }
+
+    fn group_section(&mut self, ui: &mut Ui, command: &mut Command) {
+        for (index, group) in self.level.groups.iter_mut().enumerate() {
+            let is_member = |ship: &&ShipPlacement| ship.group.as_ref() == Some(&group.name);
+            let ships = self.level.ships.iter().filter(is_member).count();
+            let selected = command.selected_group() == Some(index);
+            let text = format!("{} ({ships})", group.name);
+            ui.horizontal(|ui| {
+                side(ui, ("side", index), &mut group.side);
+                let mut silent = group.radar == RadarMode::Passive;
+                ui.checkbox(&mut silent, "Silent")
+                    .on_hover_text("Starts with its radars switched off");
+                group.radar = if silent {
+                    RadarMode::Passive
+                } else {
+                    RadarMode::Active
+                };
+                if ui.selectable_label(selected, text).clicked() {
+                    command.select_group(index);
+                }
+            });
+        }
+        let room = self.level.groups.len() < limits::GROUPS;
+        let add = ui
+            .add_enabled(room, egui::Button::new("Add group"))
+            .on_hover_text("Takes every ship that isn't in a group yet");
+        if add.clicked()
+            && let Some(name) = self.level.add_group()
+        {
+            for ship in &mut self.level.ships {
+                ship.group.get_or_insert_with(|| name.clone());
+            }
+            command.select_group(self.level.groups.len() - 1);
+        }
+        ui.checkbox(&mut command.show_routes, "Show routes");
+    }
+
+    /// The rules: who has to do what, and where.
+    fn battle_section(&mut self, ui: &mut Ui, scene: &mut Scene) {
+        let here = scene.camera.sea_in_view();
+        ui.checkbox(&mut scene.reveal, "Reveal everything")
+            .on_hover_text("Command both sides, see everything and fly anywhere");
+        ui.menu_button("Set up a game mode...", |ui| {
+            for mode in Mode::ALL {
+                let button = ui.button(mode.name()).on_hover_text(mode.describe());
+                if button.clicked() {
+                    self.level.battle = Some(mode.battle(here));
+                }
+            }
+            if ui.button("No goals").clicked() {
+                self.level.battle = None;
+            }
+        })
+        .response
+        .on_hover_text("Its zone goes where you are looking");
+        let groups: Vec<String> = self.level.groups.iter().map(|g| g.name.clone()).collect();
+        let Some(battle) = &mut self.level.battle else {
+            ui.weak("Needs groups on both sides");
+            return;
+        };
+        ui.add(
+            egui::TextEdit::multiline(&mut battle.briefing)
+                .hint_text("Briefing")
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+
+        ui.strong("Zones");
+        let mut remove = None;
+        for (index, zone) in battle.zones.iter_mut().enumerate() {
+            ui.push_id(("zone", index), |ui| {
+                let old = zone.name.clone();
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut zone.name).desired_width(120.0));
+                    let radius = DragValue::new(&mut zone.radius).range(100.0..=20_000.0);
+                    ui.add(radius.speed(20.0).prefix("Radius ").suffix(" m"));
+                    if ui.small_button("×").clicked() {
+                        remove = Some(index);
+                    }
+                });
+                position(ui, &mut zone.position, 20.0);
+                if ui.button("Move to view").clicked() {
+                    zone.position = rounded(here);
+                }
+                for goal in &mut battle.goals {
+                    if let Goal::Hold { zone: name, .. } | Goal::Reach { zone: name, .. } =
+                        &mut goal.goal
+                        && *name == old
+                    {
+                        name.clone_from(&zone.name);
+                    }
+                }
+            });
+        }
+        if let Some(index) = remove {
+            battle.zones.remove(index);
+        }
+        if ui.button("Add zone in view").clicked() {
+            let name = (1..)
+                .map(|i| format!("Zone {i}"))
+                .find(|name| battle.zones.iter().all(|zone| zone.name != *name));
+            battle.zones.push(Zone {
+                name: name.unwrap_or_default(),
+                position: rounded(here),
+                radius: 2500.0,
+            });
+        }
+
+        ui.strong("Goals");
+        let zones: Vec<String> = battle.zones.iter().map(|zone| zone.name.clone()).collect();
+        let mut remove = None;
+        for (index, goal) in battle.goals.iter_mut().enumerate() {
+            ui.push_id(("goal", index), |ui| {
+                ui.horizontal(|ui| {
+                    side(ui, "side", &mut goal.side);
+                    ui.add(egui::Label::new(goal.goal.describe()).truncate());
+                    if ui.small_button("×").clicked() {
+                        remove = Some(index);
+                    }
+                });
+                ui.horizontal(|ui| edit_goal(ui, &mut goal.goal, &zones, &groups));
+            });
+        }
+        if let Some(index) = remove {
+            battle.goals.remove(index);
+        }
+        ui.menu_button("Add goal...", |ui| {
+            let zone = zones.first().cloned().unwrap_or_default();
+            let kinds = [
+                (
+                    "Put ships out of action",
+                    Goal::Destroy {
+                        share: 0.6,
+                        group: None,
+                    },
+                ),
+                (
+                    "Hold a zone",
+                    Goal::Hold {
+                        zone: zone.clone(),
+                        minutes: 20.0,
+                    },
+                ),
+                (
+                    "Reach a zone",
+                    Goal::Reach {
+                        zone,
+                        share: 0.5,
+                        group: None,
+                    },
+                ),
+                ("Hold out", Goal::Survive { minutes: 120.0 }),
+            ];
+            for (name, goal) in kinds {
+                if ui.button(name).clicked() {
+                    let side = Side::Ally;
+                    battle.goals.push(GoalDef { side, goal });
+                }
+            }
+        });
     }
 
     fn land_section(&mut self, ui: &mut Ui, catalog: &Catalog, scene: &Scene) {
@@ -385,7 +590,23 @@ impl DevMenu {
     }
 }
 
-const WARNING: Color32 = Color32::from_rgb(255, 170, 80);
+/// Returns true if the level should start again.
+fn time_controls(ui: &mut Ui, scene: &mut Scene) -> bool {
+    ui.horizontal(|ui| {
+        let label = if scene.paused { "Continue" } else { "Pause" };
+        if ui.button(label).clicked() {
+            scene.paused = !scene.paused;
+        }
+        let restart = ui
+            .button("Restart")
+            .on_hover_text("Changing ships or land does this too");
+        ui.add(Slider::new(&mut scene.time_scale, 1.0..=20.0).suffix("x"));
+        restart.clicked()
+    })
+    .inner
+}
+
+pub const WARNING: Color32 = Color32::from_rgb(255, 170, 80);
 
 fn choose<'a>(
     ui: &mut Ui,
@@ -412,6 +633,70 @@ fn choose<'a>(
     });
 }
 
+fn side(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, side: &mut Side) {
+    let name = |side| match side {
+        Side::Ally => "Ally",
+        Side::Enemy => "Enemy",
+    };
+    ComboBox::from_id_salt(id)
+        .width(60.0)
+        .selected_text(name(*side))
+        .show_ui(ui, |ui| {
+            for option in [Side::Ally, Side::Enemy] {
+                ui.selectable_value(side, option, name(option));
+            }
+        });
+}
+
+/// The numbers and names in a goal.
+fn edit_goal(ui: &mut Ui, goal: &mut Goal, zones: &[String], groups: &[String]) {
+    let percent = |ui: &mut Ui, share: &mut f32| {
+        let mut value = *share * 100.0;
+        let field = DragValue::new(&mut value).range(1.0..=100.0).suffix("%");
+        if ui.add(field.fixed_decimals(0)).changed() {
+            *share = value / 100.0;
+        }
+    };
+    let time = |ui: &mut Ui, minutes: &mut f32| {
+        ui.add(DragValue::new(minutes).range(1.0..=1440.0).suffix(" min"));
+    };
+    let pick_zone = |ui: &mut Ui, zone: &mut String| {
+        ComboBox::from_id_salt("zone")
+            .selected_text(zone.as_str())
+            .show_ui(ui, |ui| {
+                for name in zones {
+                    ui.selectable_value(zone, name.clone(), name);
+                }
+            });
+    };
+    let pick_group = |ui: &mut Ui, group: &mut Option<String>| {
+        ComboBox::from_id_salt("group")
+            .selected_text(group.as_deref().unwrap_or("All ships"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(group, None, "All ships");
+                for name in groups {
+                    ui.selectable_value(group, Some(name.clone()), name);
+                }
+            });
+    };
+    match goal {
+        Goal::Destroy { share, group } => {
+            percent(ui, share);
+            pick_group(ui, group);
+        }
+        Goal::Hold { zone, minutes } => {
+            pick_zone(ui, zone);
+            time(ui, minutes);
+        }
+        Goal::Reach { zone, share, group } => {
+            percent(ui, share);
+            pick_group(ui, group);
+            pick_zone(ui, zone);
+        }
+        Goal::Survive { minutes } => time(ui, minutes),
+    }
+}
+
 fn position(ui: &mut Ui, position: &mut [f32; 2], speed: f32) {
     ui.horizontal(|ui| {
         for (value, label) in position.iter_mut().zip(["East", "South"]) {
@@ -427,7 +712,7 @@ fn position(ui: &mut Ui, position: &mut [f32; 2], speed: f32) {
 }
 
 /// Whole metres, within the allowed area.
-fn rounded(position: Vec2) -> [f32; 2] {
+pub fn rounded(position: Vec2) -> [f32; 2] {
     position
         .round()
         .clamp(

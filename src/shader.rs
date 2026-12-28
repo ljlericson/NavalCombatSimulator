@@ -68,6 +68,8 @@ pub struct Layouts {
     pub cloud_noise: wgpu::BindGroupLayout,
     /// Group 2 in scene_depth.wgsl: the finished depth buffer.
     pub scene_depth: wgpu::BindGroupLayout,
+    /// Group 1 in outline.wgsl: where the selected objects are.
+    pub mask: wgpu::BindGroupLayout,
     /// Group 2 in land.wgsl: `LandUniform`, heights and surface.
     pub land: wgpu::BindGroupLayout,
     /// Group 2 in default.wgsl: the colour texture.
@@ -123,6 +125,7 @@ impl Layouts {
                 &[volume, volume, sampler],
             ),
             scene_depth: layout("scene depth", ShaderStages::FRAGMENT, &[depth]),
+            mask: layout("mask", ShaderStages::FRAGMENT, &[image]),
             land: layout(
                 "land",
                 ShaderStages::VERTEX_FRAGMENT,
@@ -184,44 +187,39 @@ pub fn solid_pipeline(
     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     target_format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
-    let module = load_module(device, label, source);
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: layouts,
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers,
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(target_format.into())],
-        }),
-        primitive: wgpu::PrimitiveState {
-            // Front faces are counter-clockwise, which is also wgpu's default.
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: Texture::DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            // Closer means a larger depth: see `Camera::projection`.
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+    let depth = wgpu::DepthStencilState {
+        format: Texture::DEPTH_FORMAT,
+        depth_write_enabled: Some(true),
+        // Closer means a larger depth: see `Camera::projection`.
+        depth_compare: Some(wgpu::CompareFunction::Greater),
+        stencil: Default::default(),
+        bias: Default::default(),
+    };
+    // Front faces are counter-clockwise, which is also wgpu's default.
+    let cull = Some(wgpu::Face::Back);
+    let target = target_format.into();
+    pipeline(
+        device,
+        label,
+        source,
+        layouts,
+        buffers,
+        target,
+        cull,
+        Some(depth),
+    )
+}
+
+/// A pipeline for triangles in a pass without a depth buffer. Both sides show.
+pub fn overlay_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    target: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    pipeline(device, label, source, layouts, buffers, target, None, None)
 }
 
 fn load_module(device: &wgpu::Device, label: &str, source: &str) -> wgpu::ShaderModule {
@@ -250,6 +248,29 @@ pub fn screen_pipeline(
     target: wgpu::ColorTargetState,
     depth_stencil: Option<wgpu::DepthStencilState>,
 ) -> wgpu::RenderPipeline {
+    pipeline(
+        device,
+        label,
+        source,
+        layouts,
+        &[],
+        target,
+        None,
+        depth_stencil,
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "only for the functions above")]
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    target: wgpu::ColorTargetState,
+    cull_mode: Option<wgpu::Face>,
+    depth_stencil: Option<wgpu::DepthStencilState>,
+) -> wgpu::RenderPipeline {
     let module = load_module(device, label, source);
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
@@ -263,7 +284,7 @@ pub fn screen_pipeline(
             module: &module,
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
-            buffers: &[],
+            buffers,
         },
         fragment: Some(wgpu::FragmentState {
             module: &module,
@@ -271,7 +292,10 @@ pub fn screen_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(target)],
         }),
-        primitive: Default::default(),
+        primitive: wgpu::PrimitiveState {
+            cull_mode,
+            ..Default::default()
+        },
         depth_stencil,
         multisample: Default::default(),
         multiview_mask: None,

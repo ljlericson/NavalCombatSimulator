@@ -15,8 +15,11 @@ use winit::{
 };
 
 use crate::assets::Assets;
-use crate::data::{Catalog, Level};
-use crate::dev_menu::{Change, DevMenu};
+use crate::combat_ui::BattleUi;
+use crate::command::Command;
+use crate::data::{Catalog, Level, Side};
+use crate::dev_menu::{Change, DevMenu, VISIT_DISTANCE};
+use crate::environment::Environment;
 use crate::events::GameEvent;
 use crate::gui::Gui;
 use crate::renderer::Renderer;
@@ -30,6 +33,8 @@ struct State {
     scene: Scene,
     gui: Gui,
     menu: DevMenu,
+    command: Command,
+    battle: BattleUi,
     /// True while the right mouse button is held.
     looking: bool,
     last_frame: Instant,
@@ -54,6 +59,8 @@ impl State {
             scene: Scene::new(),
             gui: Gui::new(&window),
             menu: DevMenu::new(level, file, problems),
+            command: Command::new(),
+            battle: BattleUi::new(),
             looking: false,
             last_frame: Instant::now(),
             frame_seconds: 0.0,
@@ -65,13 +72,34 @@ impl State {
 
     fn rebuild_scene(&mut self, change: Change) {
         let level = &self.menu.level;
+        if change == Change::Live {
+            self.scene.environment = Environment::new(level, self.scene.environment.time);
+            let problems = self.scene.apply_groups(level);
+            self.menu.set_problems(problems);
+            self.window.set_title(&self.menu.level.name);
+            return;
+        }
         let problems = self.assets.build(&self.renderer, level, &mut self.scene);
         for problem in &problems {
             eprintln!("warning: {problem}");
         }
         if change == Change::Opened {
+            self.command.deselect();
+            self.battle.open(&mut self.scene);
+            // Start a battle with a clear view; F1 brings the editor back.
+            self.menu.visible = !self.scene.fleet.has_enemies();
+            let first = (0..level.groups.len()).find(|&group| {
+                level.groups[group].side == Side::Ally && self.scene.fleet.center(group).is_some()
+            });
+            let first = first.filter(|_| self.scene.fleet.has_enemies());
+            if let Some(group) = first {
+                self.command.select_group(group);
+            }
+            let center = first.and_then(|group| self.scene.fleet.center(group));
             if let Some(start) = &level.camera {
                 self.scene.camera.place(start);
+            } else if let Some(center) = center {
+                self.scene.camera.visit(center, VISIT_DISTANCE * 4.0);
             } else if let Some(ship) = level.ships.first() {
                 self.scene.camera.visit(ship.position.into(), 400.0);
             }
@@ -106,6 +134,8 @@ impl State {
             if event == GameEvent::SceneLoaded {
                 self.window.set_title(&self.menu.level.name);
             }
+            self.command.on_event(&event, &self.scene);
+            self.battle.on_event(&event);
         }
     }
 
@@ -123,12 +153,23 @@ impl State {
                 context,
                 &self.assets.catalog,
                 &mut self.scene,
+                &mut self.command,
                 self.frame_seconds,
             );
+            let commanded = self.command.show(
+                context,
+                &mut self.menu.level,
+                &self.assets.catalog,
+                &mut self.scene,
+            );
+            let decided = self.battle.show(
+                context,
+                &mut self.menu.level,
+                &mut self.scene,
+                &mut self.command,
+            );
             // egui may run this twice; don't lose what happened the first time.
-            if result != Change::None {
-                change = result;
-            }
+            change = change.max(result).max(commanded).max(decided);
         });
         if change != Change::None {
             self.rebuild_scene(change);
@@ -137,7 +178,8 @@ impl State {
         self.renderer.set_graphics(&self.menu.graphics);
 
         // While hidden, wait for the Occluded(false) event instead.
-        if self.renderer.render(&self.scene, gui) {
+        let selected = self.command.outlined(&self.scene);
+        if self.renderer.render(&self.scene, &selected, gui) {
             self.window.request_redraw(); // keep animating
         }
     }
@@ -213,7 +255,12 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                if code == KeyCode::Escape && !for_menu {
+                if code == KeyCode::Escape
+                    && event.state.is_pressed()
+                    && !for_menu
+                    && !event.repeat
+                    && !state.command.cancel()
+                {
                     event_loop.exit();
                 }
                 if !event.repeat {

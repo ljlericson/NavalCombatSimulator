@@ -22,7 +22,8 @@ const MIN_FOLIAGE_SPACING: f32 = 6.0;
 
 /// A heightmap with a biome applied, ready to be placed in any number of spots.
 pub struct Terrain {
-    pub heightmap: Heightmap,
+    /// Shared with navigation.
+    pub heightmap: Rc<Heightmap>,
     heights: wgpu::TextureView,
     surface: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -112,7 +113,7 @@ impl Terrain {
             padding: 0.0,
         };
         Self {
-            heightmap,
+            heightmap: Rc::new(heightmap),
             heights,
             surface,
             sampler,
@@ -159,9 +160,9 @@ impl Land {
         }
     }
 
-    /// Height of the ground or sea floor, if this land reaches that far.
-    pub fn height(&self, position: Vec2) -> Option<f32> {
-        self.terrain.heightmap.height(position - self.corner)
+    /// The shape of the ground, and the position of its north-west corner.
+    pub fn ground(&self) -> (Rc<Heightmap>, Vec2) {
+        (self.terrain.heightmap.clone(), self.corner)
     }
 
     /// The blocks of plants that are within `distance` and on the screen.

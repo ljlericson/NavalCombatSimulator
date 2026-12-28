@@ -268,6 +268,43 @@ fn value_noise(p: Vec2) -> f32 {
     top * (1.0 - blend.y) + bottom * blend.y
 }
 
+/// The distance from each cell of a grid to the nearest one that isn't `open`.
+/// In cells, to within a few percent: sweep once in each direction.
+pub fn distance_field(open: &[bool], columns: usize) -> Vec<f32> {
+    const DIAGONAL: f32 = std::f32::consts::SQRT_2;
+    let count = open.len();
+    let far = (columns + count / columns) as f32;
+    let mut distance: Vec<f32> = open.iter().map(|&o| if o { far } else { 0.0 }).collect();
+    let mut relax = |i: usize, back: bool| {
+        let step = |by: usize| if back { i + by } else { i - by };
+        let (west, east) = (i % columns == 0, (i + 1) % columns == 0);
+        // The edges in the direction the sweep came from and is going to.
+        let (first, last) = if back { (east, west) } else { (west, east) };
+        let has_row = if back {
+            i + columns < count
+        } else {
+            i >= columns
+        };
+        let mut best = distance[i];
+        if !first {
+            best = best.min(distance[step(1)] + 1.0);
+        }
+        if has_row {
+            best = best.min(distance[step(columns)] + 1.0);
+            if !first {
+                best = best.min(distance[step(columns + 1)] + DIAGONAL);
+            }
+            if !last {
+                best = best.min(distance[step(columns - 1)] + DIAGONAL);
+            }
+        }
+        distance[i] = best;
+    };
+    (0..count).for_each(|i| relax(i, false));
+    (0..count).rev().for_each(|i| relax(i, true));
+    distance
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

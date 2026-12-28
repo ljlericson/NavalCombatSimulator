@@ -4,9 +4,11 @@
 //! Once per frame `State::dispatch_events` in `app.rs` hands each event to
 //! every listener, in a fixed order.
 
+use crate::data::Side;
+use crate::orders::Order;
 use crate::scene::ObjectId;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum GameEvent {
     /// Everything in the scene was replaced. Earlier ids are no longer valid.
     SceneLoaded,
@@ -15,6 +17,22 @@ pub enum GameEvent {
     /// The object is already gone, so its id can no longer be looked up.
     #[allow(dead_code, reason = "no listener needs the id yet")]
     ObjectDespawned(ObjectId),
+    /// Something the player's crews want to tell.
+    Report {
+        text: String,
+    },
+    /// The player's ships want permission to fire. Urgent if it is in defence.
+    FireRequested {
+        urgent: bool,
+    },
+    BattleOver {
+        winner: Side,
+    },
+    /// `group` is an index into the fleet's groups.
+    OrderFinished {
+        group: usize,
+        order: Order,
+    },
 }
 
 #[derive(Default)]
@@ -43,15 +61,16 @@ mod tests {
     fn events_pushed_while_handling_wait_for_the_next_take() {
         let mut queue = EventQueue::default();
         let [a, b] = [1, 2].map(|i| GameEvent::ObjectSpawned(ObjectId::from_raw(i)));
-        queue.push(a);
-        queue.push(b);
+        queue.push(a.clone());
+        queue.push(b.clone());
         let mut handled = Vec::new();
         for event in queue.take() {
-            handled.push(event);
+            handled.push(event.clone());
             queue.push(event);
         }
-        assert_eq!(handled, [a, b]);
-        assert_eq!(queue.take(), [a, b]);
+        let expected = [a, b];
+        assert_eq!(handled, expected);
+        assert_eq!(queue.take(), expected);
         assert!(queue.take().is_empty());
     }
 }

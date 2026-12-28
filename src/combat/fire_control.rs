@@ -1,0 +1,630 @@
+//! Who fires what, and when. Ships never launch by themselves: they work out
+//! what could be done and ask. Whoever commands the side approves one of the
+//! options, changes it, or refuses. Only CIWS acts alone, see `projectiles.rs`.
+
+use std::rc::Rc;
+
+use glam::{Vec2, Vec3};
+
+use crate::combat::projectiles::{Projectiles, Target, on_ship};
+use crate::combat::random::Random;
+use crate::combat::sensors::{Contact, Picture, Source};
+use crate::combat::weapons::{MountKind, Munition, Role};
+use crate::data::Side;
+use crate::effects::Effects;
+use crate::fleet::Fleet;
+use crate::orders::RadarMode;
+
+/// Missiles that will pass further away than this are not a threat.
+const MISS_DISTANCE: f32 = 8000.0;
+/// Seconds without a shot after which guns give up on a target.
+const GUNS_WAIT: f32 = 90.0;
+/// Guns need to know where the target is to within this many metres.
+const GUN_ERROR: f32 = 250.0;
+
+/// Fire this many of these. For defence the number is per incoming missile.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub munition: Rc<Munition>,
+    pub count: u32,
+}
+
+#[derive(Clone, Debug)]
+pub enum Purpose {
+    /// The id of a contact.
+    Attack { contact: u32 },
+    /// The ids of incoming missiles that nothing has been fired at.
+    Defence { threats: Vec<u32> },
+}
+
+/// A group asks for permission to fire.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub id: u32,
+    pub side: Side,
+    pub group: usize,
+    pub purpose: Purpose,
+    /// The first one is what the ships recommend. Never empty.
+    pub options: Vec<Plan>,
+    /// Seconds since it was made.
+    pub age: f32,
+    /// Seconds until the first missile arrives.
+    pub time_left: Option<f32>,
+}
+
+struct Launch {
+    ship: usize,
+    munition: Rc<Munition>,
+    target: LaunchTarget,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LaunchTarget {
+    Contact(u32),
+    Missile(u32),
+}
+
+struct GunOrder {
+    group: usize,
+    contact: u32,
+    munition: Rc<Munition>,
+    rounds: u32,
+    waited: f32,
+}
+
+#[derive(Default)]
+pub struct FireControl {
+    pub requests: Vec<Request>,
+    launches: Vec<Launch>,
+    guns: Vec<GunOrder>,
+    /// Groups that are carrying out an approved attack on a contact.
+    engaged: Vec<(usize, u32)>,
+    /// Missiles that the commander chose not to fire at.
+    refused: Vec<u32>,
+    last_id: u32,
+}
+
+impl FireControl {
+    /// Forget everything that refers to groups, because they changed.
+    pub fn reset(&mut self) {
+        self.requests.clear();
+        self.guns.clear();
+        self.engaged.clear();
+    }
+
+    pub fn request(&self, id: u32) -> Option<&Request> {
+        self.requests.iter().find(|request| request.id == id)
+    }
+
+    /// Fire as planned. Returns what the ships answer.
+    pub fn approve(
+        &mut self,
+        id: u32,
+        plan: &Plan,
+        fleet: &mut Fleet,
+        projectiles: &Projectiles,
+        picture: &Picture,
+    ) -> Option<String> {
+        let index = self.requests.iter().position(|r| r.id == id)?;
+        let request = self.requests.remove(index);
+        let name = fleet.groups.get(request.group)?.name.clone();
+        let mut fired = 0;
+        match request.purpose {
+            Purpose::Attack { contact } => {
+                let target = picture.contact(contact)?;
+                self.engaged.push((request.group, contact));
+                if plan.munition.role == Role::Shell {
+                    self.guns.push(GunOrder {
+                        group: request.group,
+                        contact,
+                        munition: plan.munition.clone(),
+                        rounds: plan.count,
+                        waited: 0.0,
+                    });
+                    return Some(format!("{name}: guns engaging contact {contact}"));
+                }
+                let target = (target.position, LaunchTarget::Contact(contact));
+                for _ in 0..plan.count {
+                    fired += u32::from(self.assign(request.group, plan, target, fleet));
+                }
+            }
+            Purpose::Defence { threats } => {
+                // Interceptors are guided by the ship's own radar.
+                fleet.groups[request.group].radar = RadarMode::Active;
+                for threat in threats {
+                    let Some(missile) = projectiles.get(threat) else {
+                        continue;
+                    };
+                    let target = (missile.flat(), LaunchTarget::Missile(threat));
+                    for _ in 0..plan.count {
+                        fired += u32::from(self.assign(request.group, plan, target, fleet));
+                    }
+                }
+            }
+        }
+        Some(format!("{name}: launching {fired} {}", plan.munition.name))
+    }
+
+    pub fn refuse(&mut self, id: u32, fleet: &mut Fleet) {
+        let Some(index) = self.requests.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let request = self.requests.remove(index);
+        match request.purpose {
+            Purpose::Attack { .. } => {
+                if let Some(group) = fleet.groups.get_mut(request.group) {
+                    group.attack = None;
+                }
+            }
+            Purpose::Defence { threats } => self.refused.extend(threats),
+        }
+    }
+
+    /// Give one round to the ship that can best spare it.
+    fn assign(
+        &mut self,
+        group: usize,
+        plan: &Plan,
+        (place, target): (Vec2, LaunchTarget),
+        fleet: &Fleet,
+    ) -> bool {
+        let id = &plan.munition.id;
+        let left = |ship: usize| {
+            let promised = self.launches.iter();
+            let promised = promised.filter(|l| l.ship == ship && l.munition.id == *id);
+            let rounds = fleet.ships[ship].equipment.rounds(id);
+            rounds.saturating_sub(promised.count() as u32)
+        };
+        let ship = fleet.groups[group]
+            .members
+            .iter()
+            .copied()
+            .filter(|&ship| can_fire(fleet, ship, &plan.munition, place))
+            .max_by_key(|&ship| left(ship))
+            .filter(|&ship| left(ship) > 0);
+        let Some(ship) = ship else {
+            return false;
+        };
+        self.launches.push(Launch {
+            ship,
+            munition: plan.munition.clone(),
+            target,
+        });
+        true
+    }
+
+    /// Returns what to tell each side.
+    pub fn update(
+        &mut self,
+        dt: f32,
+        fleet: &mut Fleet,
+        pictures: &[Picture; 2],
+        projectiles: &mut Projectiles,
+        effects: &mut Effects,
+        random: &mut Random,
+    ) -> Vec<(Side, String)> {
+        for ship in &mut fleet.ships {
+            for mount in &mut ship.equipment.mounts {
+                mount.cooldown = (mount.cooldown - dt).max(0.0);
+            }
+        }
+        for request in &mut self.requests {
+            request.age += dt;
+        }
+        let mut reports = Vec::new();
+        self.refused.retain(|id| projectiles.get(*id).is_some());
+        self.plan_attacks(fleet, pictures, &mut reports);
+        self.plan_defence(fleet, projectiles);
+        self.fire_missiles(fleet, pictures, projectiles, effects, random);
+        self.fire_guns(dt, fleet, pictures, projectiles, effects, random);
+        reports
+    }
+
+    fn plan_attacks(
+        &mut self,
+        fleet: &mut Fleet,
+        pictures: &[Picture; 2],
+        reports: &mut Vec<(Side, String)>,
+    ) {
+        // Drop what belongs to an attack that was called off or replaced.
+        let wanted = |group: usize, contact: u32| {
+            let group = fleet.groups.get(group);
+            group.is_some_and(|group| group.attack == Some(contact))
+        };
+        self.requests.retain(|request| match request.purpose {
+            Purpose::Attack { contact } => wanted(request.group, contact),
+            Purpose::Defence { .. } => true,
+        });
+        self.engaged
+            .retain(|(group, contact)| wanted(*group, *contact));
+        self.guns.retain(|order| wanted(order.group, order.contact));
+
+        for index in 0..fleet.groups.len() {
+            let Some(id) = fleet.groups[index].attack else {
+                continue;
+            };
+            let side = fleet.groups[index].side;
+            let name = &fleet.groups[index].name;
+            let members = &fleet.groups[index].members;
+            let Some(contact) = pictures[side as usize].contact(id) else {
+                reports.push((side, format!("{name}: contact {id} is lost")));
+                self.launches.retain(|launch| {
+                    launch.target != LaunchTarget::Contact(id) || !members.contains(&launch.ship)
+                });
+                fleet.groups[index].attack = None;
+                continue;
+            };
+            if self.engaged.contains(&(index, id)) {
+                let busy = self.guns.iter().any(|order| order.group == index)
+                    || self.launches.iter().any(|launch| {
+                        launch.target == LaunchTarget::Contact(id) && members.contains(&launch.ship)
+                    });
+                if !busy {
+                    fleet.groups[index].attack = None; // everything is on its way
+                }
+                continue;
+            }
+            let asked = self.requests.iter().any(
+                |r| matches!(r.purpose, Purpose::Attack { contact } if contact == id && r.group == index),
+            );
+            if asked {
+                continue;
+            }
+            let near = pictures[side as usize].contacts.iter();
+            let near = near.filter(|c| c.position.distance(contact.position) < 6000.0);
+            let options = attack_options(fleet, index, contact, near.count() as u32);
+            if options.is_empty() {
+                let mut in_range = [Role::AntiShip, Role::Shell, Role::Torpedo]
+                    .into_iter()
+                    .flat_map(|role| available(fleet, index, role, contact.position));
+                let text = if in_range.next().is_some() {
+                    format!("{name}: we don't know well enough where contact {id} is")
+                } else {
+                    format!("{name}: no weapon can reach contact {id}")
+                };
+                reports.push((side, text));
+                fleet.groups[index].attack = None;
+                continue;
+            }
+            self.last_id += 1;
+            self.requests.push(Request {
+                id: self.last_id,
+                side,
+                group: index,
+                purpose: Purpose::Attack { contact: id },
+                options,
+                age: 0.0,
+                time_left: None,
+            });
+        }
+    }
+
+    /// Ask to shoot at incoming missiles, or bring earlier questions up to date.
+    fn plan_defence(&mut self, fleet: &Fleet, projectiles: &Projectiles) {
+        // The threats that each group should deal with, with seconds to impact.
+        let mut threats: Vec<Vec<(u32, f32)>> = vec![Vec::new(); fleet.groups.len()];
+        for missile in &projectiles.flying {
+            let side = missile.side.other();
+            if missile.munition.role != Role::AntiShip
+                || !missile.is_noticed_by(side)
+                || self.refused.contains(&missile.id)
+                || self.is_covered(missile.id, projectiles)
+            {
+                continue;
+            }
+            let from = missile.flat();
+            let course = Vec2::new(missile.velocity.x, missile.velocity.z);
+            let nearest = fleet
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| group.side == side)
+                .flat_map(|(index, group)| group.members.iter().map(move |ship| (index, *ship)))
+                .filter(|(_, ship)| {
+                    // How close will it come if it flies on like this?
+                    let way = fleet.ships[*ship].position - from;
+                    let ahead = way.dot(course) / course.length_squared().max(1.0);
+                    ahead > 0.0 && (way - course * ahead).length() < MISS_DISTANCE
+                })
+                .map(|(index, ship)| (index, fleet.ships[ship].position.distance(from)))
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((group, distance)) = nearest {
+                threats[group].push((missile.id, distance / missile.munition.speed));
+            }
+        }
+        for (group, threats) in threats.into_iter().enumerate() {
+            let open = self
+                .requests
+                .iter()
+                .position(|r| r.group == group && matches!(r.purpose, Purpose::Defence { .. }));
+            let options = defence_options(fleet, group, &threats, projectiles);
+            if threats.is_empty() || options.is_empty() {
+                if let Some(open) = open {
+                    self.requests.remove(open);
+                }
+                continue;
+            }
+            let time_left = threats.iter().map(|t| t.1).fold(f32::MAX, f32::min);
+            let purpose = Purpose::Defence {
+                threats: threats.iter().map(|t| t.0).collect(),
+            };
+            match open {
+                Some(open) => {
+                    let request = &mut self.requests[open];
+                    request.purpose = purpose;
+                    request.options = options;
+                    request.time_left = Some(time_left);
+                }
+                None => {
+                    self.last_id += 1;
+                    self.requests.push(Request {
+                        id: self.last_id,
+                        side: fleet.groups[group].side,
+                        group,
+                        purpose,
+                        options,
+                        age: 0.0,
+                        time_left: Some(time_left),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Is something already on its way to this missile?
+    fn is_covered(&self, missile: u32, projectiles: &Projectiles) -> bool {
+        let planned = LaunchTarget::Missile(missile);
+        self.launches.iter().any(|launch| launch.target == planned)
+            || projectiles
+                .flying
+                .iter()
+                .any(|p| matches!(p.target, Target::Missile(id) if id == missile))
+    }
+
+    fn fire_missiles(
+        &mut self,
+        fleet: &mut Fleet,
+        pictures: &[Picture; 2],
+        projectiles: &mut Projectiles,
+        effects: &mut Effects,
+        random: &mut Random,
+    ) {
+        self.launches.retain(|launch| {
+            let side = fleet.side_of(launch.ship);
+            let ship = &mut fleet.ships[launch.ship];
+            let (Some(side), false) = (side, ship.damage.is_lost()) else {
+                return false;
+            };
+            let id = &launch.munition.id;
+            if ship.equipment.rounds(id) == 0 {
+                return false;
+            }
+            let (target, place) = match launch.target {
+                LaunchTarget::Contact(id) => {
+                    let Some(contact) = pictures[side as usize].contact(id) else {
+                        return false;
+                    };
+                    let target = Target::Ship {
+                        aim: contact.position,
+                        velocity: contact.velocity,
+                        locked: None,
+                    };
+                    (target, contact.position)
+                }
+                LaunchTarget::Missile(id) => {
+                    let Some(missile) = projectiles.get(id) else {
+                        return false;
+                    };
+                    let radar = ship.equipment.radar.as_ref();
+                    let channels = radar.map_or(0, |radar| radar.channels);
+                    if !ship.damage.radar_works || channels == 0 {
+                        return false;
+                    }
+                    if projectiles.guided_by(launch.ship) >= channels {
+                        return true; // wait for one of them to arrive
+                    }
+                    (Target::Missile(id), missile.flat())
+                }
+            };
+            let (origin, rotation) = (ship.world_position(), ship.world_rotation());
+            let Some(mount) = ship.equipment.mounts.iter_mut().find_map(|mount| {
+                let ready = mount.fire(id);
+                ready.then_some(&*mount)
+            }) else {
+                return true; // still busy with the one before
+            };
+            let position = origin + rotation * on_ship(mount.position);
+            let way = place - ship.position;
+            let level = Vec3::new(way.x, 0.0, way.y).normalize_or(Vec3::X);
+            let direction = match mount.kind {
+                MountKind::Vls => Vec3::Y,
+                MountKind::TorpedoTubes => level,
+                _ => level + Vec3::Y * 0.8,
+            };
+            if mount.kind != MountKind::TorpedoTubes {
+                effects.launch(position);
+            }
+            projectiles.launch(
+                side,
+                launch.ship,
+                launch.munition.clone(),
+                position,
+                direction,
+                target,
+                random,
+            );
+            false
+        });
+    }
+
+    fn fire_guns(
+        &mut self,
+        dt: f32,
+        fleet: &mut Fleet,
+        pictures: &[Picture; 2],
+        projectiles: &mut Projectiles,
+        effects: &mut Effects,
+        random: &mut Random,
+    ) {
+        for order in &mut self.guns {
+            order.waited += dt;
+            let Some(group) = fleet.groups.get(order.group) else {
+                continue;
+            };
+            let side = group.side;
+            let Some(contact) = pictures[side as usize].contact(order.contact) else {
+                continue;
+            };
+            if contact.error > GUN_ERROR {
+                continue;
+            }
+            // While the target is in sight, the crew corrects its aim by the
+            // splashes. After that it relies on the last known course.
+            let watched = contact.age < 2.0 && contact.source != Source::Passive;
+            let place = if watched {
+                fleet.ships[contact.ship].position
+            } else {
+                contact.position
+            };
+            let munition = &order.munition;
+            for &index in &group.members {
+                let ship = &mut fleet.ships[index];
+                let distance = ship.position.distance(place);
+                if ship.damage.is_lost() || distance > munition.range {
+                    continue;
+                }
+                let aim = place + contact.velocity * distance / munition.speed;
+                let way = aim - ship.position;
+                let direction = way.x.atan2(-way.y) - ship.heading;
+                let (origin, rotation) = (ship.world_position(), ship.world_rotation());
+                for mount in &mut ship.equipment.mounts {
+                    let ready = order.rounds > 0
+                        && mount.kind == MountKind::Gun
+                        && mount.covers(direction)
+                        && mount.fire(&munition.id);
+                    if ready {
+                        order.rounds -= 1;
+                        order.waited = 0.0;
+                        let from = origin + rotation * on_ship(mount.position);
+                        let forward = Vec3::new(way.x, 0.0, way.y).normalize_or_zero();
+                        effects.muzzle(from + forward * 5.0, munition.warhead);
+                        projectiles.fire_shell(side, munition.clone(), from, aim, random);
+                    }
+                }
+            }
+        }
+        self.guns
+            .retain(|order| order.rounds > 0 && order.waited < GUNS_WAIT);
+    }
+}
+
+/// Is this ship able to use the munition against something at this place?
+fn can_fire(fleet: &Fleet, ship: usize, munition: &Munition, place: Vec2) -> bool {
+    let ship = &fleet.ships[ship];
+    let distance = ship.position.distance(place);
+    let guided = munition.role != Role::Interceptor
+        || (ship.damage.radar_works && ship.equipment.radar.is_some());
+    !ship.damage.is_lost()
+        && guided
+        && distance < munition.range
+        && distance > munition.min_range
+        && ship.equipment.rounds(&munition.id) > 0
+}
+
+/// Everything in the group that could be used at a place, with the number of
+/// rounds.
+pub fn available(fleet: &Fleet, group: usize, role: Role, place: Vec2) -> Vec<(Rc<Munition>, u32)> {
+    let mut found: Vec<(Rc<Munition>, u32)> = Vec::new();
+    for &ship in &fleet.groups[group].members {
+        for (munition, count) in fleet.ships[ship].equipment.stores() {
+            if munition.role != role || !can_fire(fleet, ship, &munition, place) {
+                continue;
+            }
+            match found.iter_mut().find(|(m, _)| m.id == munition.id) {
+                Some((_, total)) => *total += count,
+                None => found.push((munition, count)),
+            }
+        }
+    }
+    found
+}
+
+/// `near` is how many enemy ships could defend each other.
+fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> Vec<Plan> {
+    let mut options = Vec::new();
+    let place = contact.position;
+    // A few missiles would be shot down one by one, so more ships need more.
+    let salvo = 4 + near.saturating_sub(1) * 2;
+    let mut missiles = available(fleet, group, Role::AntiShip, place);
+    // The seeker has to come close enough to find the ship.
+    missiles.retain(|(missile, _)| contact.error < missile.seeker_range);
+    missiles.sort_by(|a, b| a.0.range.total_cmp(&b.0.range)); // keep long ranges for later
+    for (munition, count) in &missiles {
+        options.push(Plan {
+            munition: munition.clone(),
+            count: salvo.min(*count),
+        });
+    }
+    let precise = contact.error < GUN_ERROR;
+    if precise {
+        for (munition, count) in available(fleet, group, Role::Shell, place) {
+            let burst = if munition.warhead < 1.0 { 200 } else { 60 };
+            options.push(Plan {
+                munition,
+                count: burst.min(count),
+            });
+        }
+    }
+    for (munition, count) in available(fleet, group, Role::Torpedo, place) {
+        if contact.error < munition.seeker_range {
+            let count = count.min(3);
+            options.push(Plan { munition, count });
+        }
+    }
+    if let Some((munition, count)) = missiles.first() {
+        options.push(Plan {
+            munition: munition.clone(),
+            count: (salvo * 2).min(*count),
+        });
+    }
+    options
+}
+
+fn defence_options(
+    fleet: &Fleet,
+    group: usize,
+    threats: &[(u32, f32)],
+    projectiles: &Projectiles,
+) -> Vec<Plan> {
+    let first = threats.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+    let Some(missile) = first.and_then(|(id, _)| projectiles.get(*id)) else {
+        return Vec::new();
+    };
+    let place = missile.flat();
+    let mut interceptors = available(fleet, group, Role::Interceptor, place);
+    interceptors.retain(|(interceptor, _)| {
+        // Both fly towards each other. They have to meet outside the minimum
+        // range, and launching takes a moment.
+        let members = fleet.groups[group].members.iter();
+        let distance = members
+            .map(|ship| fleet.ships[*ship].position.distance(place))
+            .fold(f32::MAX, f32::min);
+        let speed = interceptor.speed * 0.8;
+        let meeting = distance * speed / (speed + missile.munition.speed);
+        meeting > interceptor.min_range
+    });
+    // The short range ones are more numerous and more reliable.
+    interceptors.sort_by(|a, b| a.0.range.total_cmp(&b.0.range));
+    let mut options = Vec::new();
+    for per_missile in [2, 1, 3] {
+        for (munition, count) in &interceptors {
+            if *count >= per_missile {
+                options.push(Plan {
+                    munition: munition.clone(),
+                    count: per_missile,
+                });
+            }
+        }
+    }
+    options
+}

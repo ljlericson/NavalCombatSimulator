@@ -1,7 +1,5 @@
 //! The surroundings of the scene: sun, clouds, sea and the passing of time.
 
-use std::time::Duration;
-
 use glam::{Vec2, Vec3};
 
 use crate::data::Level;
@@ -68,8 +66,8 @@ impl Environment {
         }
     }
 
-    pub fn update(&mut self, elapsed: Duration) {
-        self.time += elapsed.as_secs_f32();
+    pub fn update(&mut self, seconds: f32) {
+        self.time += seconds;
     }
 
     /// Centre (x and z) and side length of the area the cloud shadow map should

@@ -1,0 +1,189 @@
+{
+  "name": "Wellington defence",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.45,
+    "cloud_base": 1300,
+    "visibility_km": 30,
+    "sun_heading": 300,
+    "sun_elevation": 25
+  },
+  "ships": [
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1500,
+        -2600
+      ],
+      "heading": 180,
+      "group": "Harbour guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1500,
+        -3400
+      ],
+      "heading": 180,
+      "group": "Harbour guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        900,
+        -3000
+      ],
+      "heading": 180,
+      "group": "Harbour guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -5550,
+        13000
+      ],
+      "heading": 180,
+      "group": "Picket"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -6450,
+        13000
+      ],
+      "heading": 180,
+      "group": "Picket"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -8900,
+        42000
+      ],
+      "heading": 0,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -8000,
+        42000
+      ],
+      "heading": 0,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -7100,
+        42000
+      ],
+      "heading": 0,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        11557,
+        45078
+      ],
+      "heading": 350,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        12443,
+        44922
+      ],
+      "heading": 350,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        12000,
+        45900
+      ],
+      "heading": 350,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Harbour guard",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Picket",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "An enemy group is coming from the south to take Wellington harbour. Keep it from holding the harbour for 20 minutes, until help arrives after 3 hours.",
+    "zones": [
+      {
+        "name": "Wellington harbour",
+        "position": [
+          2500,
+          -3000
+        ],
+        "radius": 2500
+      }
+    ],
+    "goals": [
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "hold",
+          "zone": "Wellington harbour",
+          "minutes": 20
+        }
+      },
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      },
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "survive",
+          "minutes": 180
+        }
+      }
+    ]
+  },
+  "land": [
+    {
+      "terrain": "wellington",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

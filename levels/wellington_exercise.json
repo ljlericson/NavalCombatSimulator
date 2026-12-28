@@ -1,0 +1,24 @@
+{
+  "name": "Wellington exercise",
+  "sea_state": 5.0,
+  "weather": {
+    "cloud_coverage": 0.55,
+    "cloud_base": 1200.0,
+    "visibility_km": 38.0,
+    "sun_heading": 60.0,
+    "sun_elevation": 45.0
+  },
+  "ships": [
+    { "ship": "arleigh_burke", "position": [1500, -3500], "heading": 90, "group": "Task group" },
+    { "ship": "arleigh_burke", "position": [1900, -3500], "heading": 90, "group": "Task group" },
+    { "ship": "arleigh_burke", "position": [1700, -3100], "heading": 90, "group": "Task group" }
+  ],
+  "groups": [
+    {
+      "name": "Task group",
+      "speed": 25,
+      "orders": ["move to -12000 9000", "move 2 km west"]
+    }
+  ],
+  "land": [{ "terrain": "wellington", "position": [0, 0], "biome": "temperate" }]
+}

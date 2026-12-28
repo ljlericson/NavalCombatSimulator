@@ -6,11 +6,27 @@ use std::{collections::BTreeMap, rc::Rc, time::Duration};
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::camera::Camera;
-use crate::data::Level;
+use crate::combat::Battle;
+use crate::combat::scenario::BattleDef;
+use crate::data::{Level, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
+use crate::fleet::Fleet;
 use crate::land::Land;
 use crate::model::Model;
+use crate::navigation::Seabed;
+use crate::ship::Ship;
+use crate::waves::Sea;
+
+/// Longest step in seconds that ships are moved by at once.
+const LONGEST_STEP: f32 = 1.0 / 30.0;
+/// After a stall the game continues where it was instead of catching up.
+const LONGEST_FRAME: f32 = 0.2;
+/// How far away places can be pointed at.
+const FURTHEST: f32 = 60_000.0;
+/// During a battle, the camera stays this close to the player's ships.
+const TETHER: f32 = 1500.0;
+const HIGHEST: f32 = 900.0;
 
 /// Identifies an object for as long as the scene exists. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,9 +55,31 @@ impl Object {
     }
 }
 
+/// A line of sight.
+pub struct Ray {
+    pub origin: Vec3,
+    /// Length 1.
+    pub direction: Vec3,
+}
+
 /// Turn from looking north to a compass heading.
 pub fn heading_rotation(degrees: f32) -> Quat {
     Quat::from_rotation_y(-degrees.to_radians())
+}
+
+/// What a level puts into the scene.
+#[derive(Default)]
+pub struct Contents {
+    pub lands: Vec<Land>,
+    /// Each ship with the object that shows it. The object's rotation is the one
+    /// that makes the model point north.
+    pub ships: Vec<(Ship, Object)>,
+}
+
+/// Connects a ship to the object that shows it.
+struct Hull {
+    object: ObjectId,
+    model_rotation: Quat,
 }
 
 /// The sea is at height 0. One unit is one metre.
@@ -49,6 +87,18 @@ pub struct Scene {
     pub camera: Camera,
     pub environment: Environment,
     pub lands: Vec<Land>,
+    pub fleet: Fleet,
+    pub battle: Battle,
+    /// For building levels: fly anywhere and see everything during a battle.
+    pub reveal: bool,
+    /// Stop the clock when missiles are coming in.
+    pub pause_on_alert: bool,
+    pub paused: bool,
+    /// How much faster than real time everything happens.
+    pub time_scale: f32,
+    pub seabed: Seabed,
+    /// In the same order as the fleet's ships.
+    hulls: Vec<Hull>,
     objects: BTreeMap<ObjectId, Object>,
     next_id: u64,
     events: EventQueue,
@@ -60,22 +110,110 @@ impl Scene {
             camera: Camera::new(),
             environment: Environment::new(&Level::default(), 0.0),
             lands: Vec::new(),
+            fleet: Fleet::default(),
+            battle: Battle::default(),
+            reveal: false,
+            pause_on_alert: false,
+            paused: false,
+            time_scale: 1.0,
+            seabed: Seabed::default(),
+            hulls: Vec::new(),
             objects: BTreeMap::new(),
             next_id: 0,
             events: EventQueue::default(),
         }
     }
 
-    /// Replace everything except the camera. This raises one `SceneLoaded`
+    /// Replace everything except the camera. The ships aren't in groups yet:
+    /// see `Fleet::set_groups`. This raises one `SceneLoaded`
     /// instead of an event for each object.
-    pub fn load(&mut self, environment: Environment, objects: Vec<Object>, lands: Vec<Land>) {
+    pub fn load(&mut self, environment: Environment, contents: Contents) {
         self.environment = environment;
-        self.lands = lands;
+        self.lands = contents.lands;
+        self.seabed = Seabed::new(self.lands.iter().map(Land::ground).collect());
         self.objects.clear();
-        for object in objects {
-            self.insert(object);
+        self.hulls.clear();
+        let mut ships = Vec::new();
+        for (ship, object) in contents.ships {
+            let model_rotation = object.rotation;
+            let object = self.insert(object);
+            self.hulls.push(Hull {
+                object,
+                model_rotation,
+            });
+            ships.push(ship);
         }
+        self.fleet = Fleet::new(ships, Vec::new());
+        self.battle = Battle::default();
+        self.place_ships();
         self.events.push(GameEvent::SceneLoaded);
+    }
+
+    /// Begin the battle, once the ships are in their groups.
+    pub fn start_battle(&mut self, rules: Option<&BattleDef>) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |time| time.subsec_nanos());
+        self.battle = Battle::new(rules.cloned().unwrap_or_default(), &self.fleet, seed);
+    }
+
+    /// Take over groups and rules that were edited while the game goes on.
+    /// Returns what is wrong with them.
+    pub fn apply_groups(&mut self, level: &Level) -> Vec<String> {
+        let state = |fleet: &Fleet| -> Vec<_> {
+            let groups = fleet.groups.iter();
+            groups.map(|g| (g.side, g.members.clone())).collect()
+        };
+        let before = state(&self.fleet);
+        let mut problems = self.fleet.set_groups(level);
+        let rules = level.battle.clone().unwrap_or_default();
+        problems.extend(rules.problems(level));
+        if state(&self.fleet) != before {
+            self.battle.fire.reset();
+        }
+        self.battle.scenario.adopt(rules, &self.fleet);
+        problems
+    }
+
+    /// Should the player only see what the allies can see?
+    pub fn has_fog(&self) -> bool {
+        self.fleet.has_enemies() && !self.reveal
+    }
+
+    /// Ships that the player may see and command.
+    pub fn is_own(&self, ship: usize) -> bool {
+        !self.has_fog() || self.fleet.side_of(ship) != Some(Side::Enemy)
+    }
+
+    /// Can the player give orders to this group?
+    pub fn may_command(&self, group: usize) -> bool {
+        let group = self.fleet.groups.get(group);
+        group.is_some_and(|group| !self.has_fog() || group.side == Side::Ally)
+    }
+
+    /// The player's ship closest to the camera.
+    pub fn anchor(&self) -> Option<usize> {
+        let camera = Vec2::new(self.camera.position.x, self.camera.position.z);
+        (0..self.fleet.ships.len())
+            .filter(|&ship| self.fleet.side_of(ship) == Some(Side::Ally))
+            .min_by(|&a, &b| {
+                let distance = |i: usize| self.fleet.ships[i].position.distance_squared(camera);
+                distance(a).total_cmp(&distance(b))
+            })
+    }
+
+    /// Keep the camera with the player's ships. `before` is the closest ship
+    /// and where it was before it moved.
+    fn hold_camera(&mut self, before: Option<(usize, Vec2)>) {
+        let Some((ship, from)) = before else {
+            return;
+        };
+        let place = self.fleet.ships[ship].position;
+        let camera = &mut self.camera.position;
+        let moved = place - from;
+        let at = Vec2::new(camera.x, camera.z) + moved;
+        let at = place + (at - place).clamp_length_max(TETHER);
+        *camera = Vec3::new(at.x, camera.y.clamp(-20.0, HIGHEST), at.y);
     }
 
     fn insert(&mut self, object: Object) -> ObjectId {
@@ -105,21 +243,121 @@ impl Scene {
         self.objects.get_mut(&id)
     }
 
-    pub fn objects(&self) -> impl ExactSizeIterator<Item = &Object> {
-        self.objects.values()
+    pub fn objects(&self) -> impl ExactSizeIterator<Item = (ObjectId, &Object)> {
+        self.objects.iter().map(|(id, object)| (*id, object))
     }
 
     /// Height of the ground or sea floor, or `None` over open sea.
     pub fn ground_height(&self, position: Vec2) -> Option<f32> {
-        self.lands
-            .iter()
-            .filter_map(|land| land.height(position))
-            .reduce(f32::max)
+        self.seabed.height(position)
+    }
+
+    /// The object that shows one of the fleet's ships.
+    pub fn ship_object(&self, ship: usize) -> ObjectId {
+        self.hulls[ship].object
+    }
+
+    /// The first ship that a ray hits, as an index into the fleet.
+    pub fn ship_on(&self, ray: &Ray) -> Option<usize> {
+        let ships = self.fleet.ships.iter().enumerate();
+        let (ship, distance) = ships
+            .filter(|(_, ship)| !ship.damage.is_lost())
+            .filter_map(|(i, ship)| Some((i, ship.distance_along(ray)?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let hidden = self.ground_on(ray, distance).is_some();
+        (!hidden).then_some(ship)
+    }
+
+    /// The place on the sea or land that a ray hits.
+    pub fn surface_on(&self, ray: &Ray) -> Option<Vec2> {
+        let to_sea = ray.origin.y / -ray.direction.y;
+        let sea = (to_sea > 0.0).then_some(to_sea);
+        let distance = self.ground_on(ray, sea.unwrap_or(FURTHEST)).or(sea)?;
+        let place = ray.origin + ray.direction * distance.min(FURTHEST);
+        Some(Vec2::new(place.x, place.z))
+    }
+
+    /// Is there no land between the camera and this place?
+    pub fn can_see(&self, place: Vec3) -> bool {
+        let way = place - self.camera.position;
+        let ray = Ray {
+            origin: self.camera.position,
+            direction: way.normalize_or_zero(),
+        };
+        self.ground_on(&ray, way.length()).is_none()
+    }
+
+    /// Distance to the first land on a ray.
+    fn ground_on(&self, ray: &Ray, furthest: f32) -> Option<f32> {
+        let mut distance = 0.0;
+        while distance < furthest.min(FURTHEST) {
+            let at = ray.origin + ray.direction * distance;
+            let ground = self.ground_height(Vec2::new(at.x, at.z));
+            if ground.is_some_and(|height| height > 0.0 && height > at.y) {
+                return Some(distance);
+            }
+            // Coarser further away, where it can't be seen as well.
+            distance += 10.0 + distance * 0.005;
+        }
+        None
     }
 
     pub fn update(&mut self, elapsed: Duration) {
         self.camera.update(elapsed);
-        self.environment.update(elapsed);
+        let anchor = self.has_fog().then(|| self.anchor()).flatten();
+        let anchor = anchor.map(|ship| (ship, self.fleet.ships[ship].position));
+        if !self.paused {
+            self.advance(elapsed);
+        }
+        self.hold_camera(anchor);
+    }
+
+    fn advance(&mut self, elapsed: Duration) {
+        let elapsed = elapsed.as_secs_f32().min(LONGEST_FRAME) * self.time_scale;
+        // Equal steps that exactly fill the frame, so that ships never lag
+        // behind the waves that are drawn.
+        let steps = (elapsed / LONGEST_STEP).ceil();
+        for _ in 0..steps as usize {
+            let step = elapsed / steps;
+            self.environment.update(step);
+            let sea = Sea::now(&self.environment);
+            for (group, order) in self.fleet.update(step, &mut self.seabed, &sea) {
+                self.events.push(GameEvent::OrderFinished { group, order });
+            }
+            let visibility = self.environment.haze_distance;
+            let events = self
+                .battle
+                .update(step, &mut self.fleet, &self.seabed, visibility);
+            let mut needs_player = false;
+            for event in events {
+                needs_player |= matches!(
+                    event,
+                    GameEvent::FireRequested { .. } | GameEvent::BattleOver { .. }
+                );
+                if event == (GameEvent::FireRequested { urgent: true }) && self.pause_on_alert {
+                    self.paused = true;
+                }
+                self.events.push(event);
+            }
+            if needs_player {
+                self.time_scale = 1.0;
+                break;
+            }
+        }
+        self.place_ships();
+    }
+
+    /// Show every ship where it is now.
+    fn place_ships(&mut self) {
+        for (ship, hull) in self.fleet.ships.iter().zip(&self.hulls) {
+            if let Some(object) = self.objects.get_mut(&hull.object) {
+                object.position = ship.world_position();
+                object.rotation = ship.world_rotation() * hull.model_rotation;
+            }
+            if ship.is_gone() && self.objects.remove(&hull.object).is_some() {
+                self.events.push(GameEvent::ObjectDespawned(hull.object));
+            }
+        }
     }
 
     pub fn take_events(&mut self) -> Vec<GameEvent> {
@@ -140,15 +378,80 @@ mod tests {
         }
     }
 
+    fn ship(scene: &Scene) -> (Ship, Object) {
+        let hull = crate::ship::Hull {
+            length: 100.0,
+            beam: 15.0,
+            draught: 5.0,
+            max_speed: 15.0,
+            turning_radius: 250.0,
+            displacement: 8000.0,
+        };
+        let sea = Sea::now(&scene.environment);
+        (Ship::new(hull, 0, Vec2::ZERO, 0.0, &sea), object())
+    }
+
     #[test]
     fn loading_replaces_everything_with_one_event() {
         let mut scene = Scene::new();
         scene.spawn(object());
         scene.take_events();
-        let environment = Environment::new(&Level::default(), 0.0);
-        scene.load(environment, vec![object(), object()], Vec::new());
+        let contents = Contents {
+            ships: vec![ship(&scene), ship(&scene)],
+            ..Contents::default()
+        };
+        scene.load(Environment::new(&Level::default(), 0.0), contents);
         assert_eq!(scene.objects().len(), 2);
         assert_eq!(scene.take_events(), [GameEvent::SceneLoaded]);
+    }
+
+    #[test]
+    fn objects_follow_their_ships_and_orders_raise_events() {
+        let mut scene = Scene::new();
+        let contents = Contents {
+            ships: vec![ship(&scene)],
+            ..Contents::default()
+        };
+        scene.load(Environment::new(&Level::default(), 0.0), contents);
+        scene.take_events();
+        let group = crate::fleet::Group::new("Test".into(), 20.0, vec![0]);
+        scene.fleet.groups.push(group);
+        let order = "move 0.5 km north".parse().unwrap();
+        scene.fleet.give(0, order, crate::fleet::When::Now);
+        scene.paused = true;
+        scene.update(Duration::from_millis(100));
+        assert_eq!(scene.fleet.ships[0].position, Vec2::ZERO);
+        scene.paused = false;
+        scene.time_scale = 10.0;
+        for _ in 0..200 {
+            scene.update(Duration::from_millis(100));
+        }
+        let position = scene.objects().next().unwrap().1.position;
+        assert!((position.z + 500.0).abs() < 60.0, "{position}");
+        assert_eq!(
+            scene.take_events(),
+            [GameEvent::OrderFinished { group: 0, order }]
+        );
+    }
+
+    #[test]
+    fn ships_can_be_pointed_at() {
+        let mut scene = Scene::new();
+        let contents = Contents {
+            ships: vec![ship(&scene)],
+            ..Contents::default()
+        };
+        scene.load(Environment::new(&Level::default(), 0.0), contents);
+        let from = Vec3::new(300.0, 100.0, 0.0);
+        let towards = |target: Vec3| Ray {
+            origin: from,
+            direction: (target - from).normalize(),
+        };
+        assert_eq!(scene.ship_on(&towards(Vec3::new(0.0, 3.0, 40.0))), Some(0));
+        assert_eq!(scene.ship_on(&towards(Vec3::new(0.0, 3.0, 80.0))), None);
+        assert_eq!(scene.ship_on(&towards(Vec3::new(600.0, 200.0, 0.0))), None);
+        let place = scene.surface_on(&towards(Vec3::new(50.0, 0.0, 90.0)));
+        assert!(place.unwrap().distance(Vec2::new(50.0, 90.0)) < 0.1);
     }
 
     #[test]

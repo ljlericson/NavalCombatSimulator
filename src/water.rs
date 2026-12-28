@@ -1,4 +1,4 @@
-//! The sea. All of it, waves included, happens in water.wgsl.
+//! The sea. All of it, waves included, happens in water.wgsl and waves.wgsl.
 
 use crate::shader::{self, Layouts, shader_source};
 
@@ -15,7 +15,12 @@ impl Water {
         let pipeline = shader::screen_pipeline(
             device,
             "water",
-            shader_source!("lighting.wgsl", "scene_depth.wgsl", "water.wgsl"),
+            shader_source!(
+                "lighting.wgsl",
+                "scene_depth.wgsl",
+                "waves.wgsl",
+                "water.wgsl"
+            ),
             &[
                 Some(&layouts.frame),
                 Some(&layouts.lighting),

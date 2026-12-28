@@ -12,6 +12,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::combat::scenario::{BattleDef, Goal};
+use crate::combat::weapons::{Arsenal, RadarDef, WeaponDef};
+use crate::orders::{Order, RadarMode};
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -23,6 +26,9 @@ const LEVELS_DIR: &str = "levels";
 /// Hard limits. Anything beyond them is refused, whatever a file asks for.
 pub mod limits {
     pub const SHIPS: usize = 64;
+    pub const GROUPS: usize = 16;
+    /// Starting orders for each group.
+    pub const ORDERS: usize = 32;
     /// Each piece of land takes up to 60 MB: see `HEIGHTMAP_SIDE`.
     pub const LANDS: usize = 4;
     /// Points along a side of a heightmap. The largest takes 17 MB in main
@@ -53,21 +59,42 @@ pub struct ShipDef {
     /// How deep the ship reaches below the waterline.
     #[serde(default)]
     pub draught: f32,
+    /// At the waterline. Decides how the ship moves in waves.
+    #[serde(default = "default_length")]
+    pub length: f32,
+    #[serde(default = "default_beam")]
+    pub beam: f32,
+    /// Knots.
+    #[serde(default = "default_speed")]
+    pub max_speed: f32,
+    #[serde(default = "default_turning_radius")]
+    pub turning_radius: f32,
+    /// Tonnes. Heavy ships survive more.
+    #[serde(default = "default_displacement")]
+    pub displacement: f32,
     #[serde(default)]
-    pub guns: Vec<GunDef>,
+    pub radar: Option<RadarDef>,
+    /// See `assets/weapons.json` for what can be mounted.
+    #[serde(default)]
+    pub weapons: Vec<WeaponDef>,
 }
 
-/// Not used by the game yet, apart from being listed in the developer menu.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GunDef {
-    pub name: String,
-    /// Metres `[starboard, up, forward]` from the middle of the waterline.
-    pub position: [f32; 3],
-    /// Resting direction. 0 is the bow, 90 is starboard.
-    pub facing: f32,
-    /// Total angle the gun can turn through, centred on `facing`.
-    pub arc: f32,
+/// Who a naval group fights for. The player commands the allies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    #[default]
+    Ally,
+    Enemy,
+}
+
+impl Side {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Ally => Self::Enemy,
+            Self::Enemy => Self::Ally,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -146,6 +173,11 @@ pub struct Level {
     pub camera: Option<CameraStart>,
     #[serde(default)]
     pub ships: Vec<ShipPlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupDef>,
+    /// How the two sides can win.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battle: Option<BattleDef>,
     #[serde(default)]
     pub land: Vec<LandPlacement>,
 }
@@ -179,6 +211,27 @@ pub struct ShipPlacement {
     pub ship: String,
     pub position: [f32; 2],
     pub heading: f32,
+    /// Name of the naval group that the ship belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+/// A naval group: ships that get their orders together.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupDef {
+    pub name: String,
+    #[serde(default)]
+    pub side: Side,
+    /// Whether its radars are on when the level starts.
+    #[serde(default)]
+    pub radar: RadarMode,
+    /// Knots.
+    #[serde(default = "default_group_speed")]
+    pub speed: f32,
+    /// What the group does when the level starts, in this order.
+    #[serde(default)]
+    pub orders: Vec<Order>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -192,6 +245,30 @@ pub struct LandPlacement {
 
 fn one() -> f32 {
     1.0
+}
+
+fn default_length() -> f32 {
+    150.0
+}
+
+fn default_beam() -> f32 {
+    20.0
+}
+
+fn default_speed() -> f32 {
+    30.0
+}
+
+fn default_displacement() -> f32 {
+    8000.0
+}
+
+fn default_turning_radius() -> f32 {
+    250.0
+}
+
+fn default_group_speed() -> f32 {
+    20.0
 }
 
 impl Default for Weather {
@@ -214,6 +291,8 @@ impl Default for Level {
             weather: Weather::default(),
             camera: None,
             ships: Vec::new(),
+            groups: Vec::new(),
+            battle: None,
             land: Vec::new(),
         }
     }
@@ -241,6 +320,59 @@ impl Level {
         Ok(())
     }
 
+    /// Returns the name of the new group, or `None` if there are too many.
+    pub fn add_group(&mut self) -> Option<String> {
+        if self.groups.len() >= limits::GROUPS {
+            return None;
+        }
+        let name = (1..)
+            .map(|i| format!("Group {i}"))
+            .find(|name| self.groups.iter().all(|group| group.name != *name))?;
+        self.groups.push(GroupDef {
+            name: name.clone(),
+            side: Side::Ally,
+            radar: RadarMode::Active,
+            speed: default_group_speed(),
+            orders: Vec::new(),
+        });
+        Some(name)
+    }
+
+    /// The ships of the group stay, without a group.
+    pub fn remove_group(&mut self, index: usize) {
+        let name = self.groups.remove(index).name;
+        for ship in &mut self.ships {
+            ship.group.take_if(|group| *group == name);
+        }
+    }
+
+    /// Does nothing if another group has that name, or it is empty.
+    /// Which side a ship starts on. `None` if it isn't in a group.
+    pub fn side_of(&self, ship: usize) -> Option<Side> {
+        let name = self.ships.get(ship)?.group.as_ref()?;
+        let group = self.groups.iter().find(|group| group.name == *name)?;
+        Some(group.side)
+    }
+
+    pub fn rename_group(&mut self, index: usize, name: String) {
+        if name.is_empty() || self.groups.iter().any(|group| group.name == name) {
+            return;
+        }
+        let old = std::mem::replace(&mut self.groups[index].name, name.clone());
+        for ship in &mut self.ships {
+            if ship.group.as_ref() == Some(&old) {
+                ship.group = Some(name.clone());
+            }
+        }
+        for goal in self.battle.iter_mut().flat_map(|battle| &mut battle.goals) {
+            if let Goal::Destroy { group, .. } | Goal::Reach { group, .. } = &mut goal.goal
+                && group.as_ref() == Some(&old)
+            {
+                *group = Some(name.clone());
+            }
+        }
+    }
+
     pub fn check_limits(&self) -> anyhow::Result<()> {
         ensure!(
             self.ships.len() <= limits::SHIPS,
@@ -257,9 +389,28 @@ impl Level {
             "sea_state must be from 0 to {}",
             limits::SEA_STATE
         );
+        ensure!(
+            self.groups.len() <= limits::GROUPS,
+            "at most {} naval groups are allowed",
+            limits::GROUPS
+        );
+        for (index, group) in self.groups.iter().enumerate() {
+            ensure!(
+                group.orders.len() <= limits::ORDERS,
+                "{}: at most {} starting orders are allowed",
+                group.name,
+                limits::ORDERS
+            );
+            ensure!(
+                self.groups[..index].iter().all(|g| g.name != group.name),
+                "there are two naval groups called '{}'",
+                group.name
+            );
+        }
         let ships = self.ships.iter().map(|s| s.position);
         let land = self.land.iter().map(|l| l.position);
-        for position in ships.chain(land) {
+        let zones = self.battle.iter().flat_map(|battle| &battle.zones);
+        for position in ships.chain(land).chain(zones.map(|zone| zone.position)) {
             ensure!(
                 position.iter().all(|p| p.abs() <= limits::POSITION),
                 "position {position:?} is more than {} m from the centre",
@@ -275,6 +426,7 @@ pub struct Catalog {
     pub ships: BTreeMap<String, ShipDef>,
     pub terrains: BTreeMap<String, TerrainDef>,
     pub biomes: BTreeMap<String, BiomeDef>,
+    pub arsenal: Arsenal,
 }
 
 impl Catalog {
@@ -288,10 +440,20 @@ impl Catalog {
             problems.push(format!("{e:#}"));
             BTreeMap::new()
         });
+        let arsenal = Arsenal::load().unwrap_or_else(|e| {
+            problems.push(format!("{e:#}"));
+            Arsenal::default()
+        });
+        for ship in ships.values() {
+            if let Err(e) = arsenal.equip(ship) {
+                problems.push(format!("{e:#}"));
+            }
+        }
         let catalog = Self {
             ships,
             terrains,
             biomes,
+            arsenal,
         };
         (catalog, problems)
     }
@@ -394,6 +556,8 @@ mod tests {
                     .iter()
                     .all(|s| catalog.ships.contains_key(&s.ship))
             );
+            let battle = level.battle.clone().unwrap_or_default();
+            assert_eq!(battle.problems(&level), Vec::<String>::new(), "{name}");
             for land in &level.land {
                 assert!(catalog.terrains.contains_key(&land.terrain));
                 assert!(catalog.biomes.contains_key(&land.biome));
@@ -407,9 +571,18 @@ mod tests {
             ship: "a".into(),
             position: [1.5, -20.0],
             heading: 90.0,
+            group: Some("Red".into()),
+        };
+        let group = GroupDef {
+            name: "Red".into(),
+            side: Side::Enemy,
+            radar: RadarMode::Passive,
+            speed: 15.0,
+            orders: vec!["move 1 km west".parse().unwrap(), Order::Stop],
         };
         let level = Level {
             ships: vec![ship],
+            groups: vec![group],
             ..Level::default()
         };
         let path = std::env::temp_dir().join(format!("level-test-{}.json", std::process::id()));

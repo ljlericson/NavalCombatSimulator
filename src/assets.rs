@@ -3,15 +3,18 @@
 use std::{collections::HashMap, rc::Rc};
 
 use anyhow::Context;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::data::{Catalog, Level};
 use crate::environment::Environment;
+use crate::fleet::When;
 use crate::land::Terrain;
 use crate::model::Model;
 use crate::renderer::Renderer;
-use crate::scene::{Object, Scene, heading_rotation};
+use crate::scene::{Contents, Object, Scene, heading_rotation};
+use crate::ship::{Hull, Ship};
 use crate::terrain::Heightmap;
+use crate::waves::Sea;
 
 pub struct Assets {
     pub catalog: Catalog,
@@ -50,8 +53,10 @@ impl Assets {
         scene.lands.clear();
 
         let mut problems = Vec::new();
-        let mut objects = Vec::new();
-        for placement in ships {
+        let environment = Environment::new(level, scene.environment.time);
+        let sea = Sea::now(&environment);
+        let mut contents = Contents::default();
+        for (index, placement) in ships.iter().enumerate() {
             let model = self
                 .models
                 .entry(placement.ship.clone())
@@ -59,17 +64,21 @@ impl Assets {
                     keep_problem(load_ship(renderer, &self.catalog, id), &mut problems)
                 });
             if let (Some(model), Some(ship)) = (model, self.catalog.ships.get(&placement.ship)) {
-                let [x, z] = placement.position;
-                objects.push(Object {
+                let position = Vec2::from(placement.position);
+                let heading = placement.heading.to_radians();
+                let mut ship_state = Ship::new(Hull::new(ship), index, position, heading, &sea);
+                // Problems with it have been reported when the files were read.
+                ship_state.equipment = self.catalog.arsenal.equip(ship).unwrap_or_default();
+                let object = Object {
                     model: model.clone(),
-                    position: Vec3::new(x, 0.0, z),
-                    rotation: heading_rotation(placement.heading - ship.model_heading),
+                    position: Vec3::ZERO, // the scene moves it with the ship
+                    rotation: heading_rotation(-ship.model_heading),
                     scale: ship.scale,
-                });
+                };
+                contents.ships.push((ship_state, object));
             }
         }
 
-        let mut lands = Vec::new();
         for placement in &level.land {
             let key = (placement.terrain.clone(), placement.biome.clone());
             let terrain = self.terrains.entry(key).or_insert_with_key(|(id, biome)| {
@@ -79,12 +88,23 @@ impl Assets {
                 )
             });
             if let Some(terrain) = terrain {
-                lands.push(renderer.place_land(terrain.clone(), placement));
+                contents
+                    .lands
+                    .push(renderer.place_land(terrain.clone(), placement));
             }
         }
 
-        let environment = Environment::new(level, scene.environment.time);
-        scene.load(environment, objects, lands);
+        scene.load(environment, contents);
+        problems.extend(scene.fleet.set_groups(level));
+        if let Some(battle) = &level.battle {
+            problems.extend(battle.problems(level));
+        }
+        for (index, group) in level.groups.iter().enumerate() {
+            for order in &group.orders {
+                scene.fleet.give(index, *order, When::Later);
+            }
+        }
+        scene.start_battle(level.battle.as_ref());
         problems
     }
 }

@@ -11,6 +11,7 @@ use anyhow::{Context, ensure};
 use image::{ImageBuffer, Luma};
 
 use crate::data::{TERRAIN_DIR, TerrainDef, limits, slug};
+use crate::terrain::distance_field;
 
 const TILE_URL: &str = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium";
 const TILE_SIDE: usize = 256;
@@ -272,7 +273,7 @@ fn shape_sea(heights: &mut [f32], side: usize, cell: f32) {
         }
     }
 
-    let distance = distance_to_land(&water, side);
+    let distance = distance_field(&water, side);
     for (i, height) in heights.iter_mut().enumerate() {
         *height = if water[i] {
             (-1.0 - distance[i] * cell * SEA_SLOPE).max(SEA_FLOOR)
@@ -318,47 +319,6 @@ fn patches(water: &[bool], side: usize) -> Vec<Vec<usize>> {
         patches.push(patch);
     }
     patches
-}
-
-/// In cells, to within a few percent: sweep once in each direction.
-fn distance_to_land(water: &[bool], side: usize) -> Vec<f32> {
-    const DIAGONAL: f32 = std::f32::consts::SQRT_2;
-    let far = side as f32 * 2.0;
-    let mut distance: Vec<f32> = water.iter().map(|&w| if w { far } else { 0.0 }).collect();
-    let mut relax = |i: usize, column: usize, back: bool, has_row: bool| {
-        let step = |i: usize, by: usize| if back { i + by } else { i - by };
-        let first = if back {
-            column + 1 == side
-        } else {
-            column == 0
-        };
-        let last = if back {
-            column == 0
-        } else {
-            column + 1 == side
-        };
-        let mut best = distance[i];
-        if !first {
-            best = best.min(distance[step(i, 1)] + 1.0);
-        }
-        if has_row {
-            best = best.min(distance[step(i, side)] + 1.0);
-            if !first {
-                best = best.min(distance[step(i, side + 1)] + DIAGONAL);
-            }
-            if !last {
-                best = best.min(distance[step(i, side - 1)] + DIAGONAL);
-            }
-        }
-        distance[i] = best;
-    };
-    for i in 0..side * side {
-        relax(i, i % side, false, i >= side);
-    }
-    for i in (0..side * side).rev() {
-        relax(i, i % side, true, i + side < side * side);
-    }
-    distance
 }
 
 #[cfg(test)]

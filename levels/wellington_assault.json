@@ -1,0 +1,171 @@
+{
+  "name": "Wellington assault",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.6,
+    "cloud_base": 1300,
+    "visibility_km": 30,
+    "sun_heading": 60,
+    "sun_elevation": 40
+  },
+  "ships": [
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -2900,
+        31000
+      ],
+      "heading": 0,
+      "group": "Assault group"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -2000,
+        31000
+      ],
+      "heading": 0,
+      "group": "Assault group"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -1100,
+        31000
+      ],
+      "heading": 0,
+      "group": "Assault group"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        8557,
+        34078
+      ],
+      "heading": 350,
+      "group": "Escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9443,
+        33922
+      ],
+      "heading": 350,
+      "group": "Escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9800,
+        34900
+      ],
+      "heading": 350,
+      "group": "Escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1500,
+        -2600
+      ],
+      "heading": 180,
+      "group": "Harbour guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        1500,
+        -3400
+      ],
+      "heading": 180,
+      "group": "Harbour guard"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -7000,
+        12500
+      ],
+      "heading": 180,
+      "group": "Picket"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Assault group",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Escort",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Harbour guard",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Picket",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "The enemy holds Wellington harbour. Fight your way through the entrance and hold the harbour for 20 minutes. The hills hide ships from radar and missiles, for both sides.",
+    "zones": [
+      {
+        "name": "Wellington harbour",
+        "position": [
+          2500,
+          -3000
+        ],
+        "radius": 2500
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "hold",
+          "zone": "Wellington harbour",
+          "minutes": 20
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 180
+        }
+      }
+    ]
+  },
+  "land": [
+    {
+      "terrain": "wellington",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

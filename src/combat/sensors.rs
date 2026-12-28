@@ -1,0 +1,344 @@
+//! What each side knows about the other. Ships see over the horizon only as far
+//! as the curve of the Earth and the land between them allow, and a radar that
+//! is switched on gives its own ship away.
+
+use glam::{Vec2, Vec3};
+
+use crate::combat::projectiles::Projectile;
+use crate::combat::random::Random;
+use crate::combat::weapons::Role;
+use crate::data::Side;
+use crate::fleet::Fleet;
+use crate::navigation::Seabed;
+use crate::ship::Ship;
+
+/// Radius of the Earth for radio waves, which bend a little around it.
+const EARTH: f32 = 8_500_000.0;
+/// Radio waves from a radar can be heard this much further than an echo can be
+/// seen, because they only have to travel one way.
+const LISTENING: f32 = 1.6;
+/// A lone listener can only guess the distance: share of it that is unknown.
+const GUESS: f32 = 0.3;
+/// Error in the direction of what is heard, in radians.
+const BEARING_ERROR: f32 = 0.02;
+/// How far the lookouts can make out a ship, as a share of the visibility.
+const LOOKOUT: f32 = 0.6;
+/// Metres at which lookouts see a missile, and sonar hears a torpedo.
+const MISSILE_IN_SIGHT: f32 = 7000.0;
+const TORPEDO_HEARD: f32 = 5000.0;
+/// Metres per second by which a contact may have moved while unseen.
+const DRIFT: f32 = 12.0;
+/// Contacts with a larger error than this are given up. Has to be more than the
+/// worst guess about a radar that was just heard.
+const LOST: f32 = 20_000.0;
+
+/// How a contact was found, from worst to best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    /// Its radar was heard.
+    Passive,
+    Visual,
+    Radar,
+}
+
+/// What one side knows about a ship of the other.
+#[derive(Clone, Debug)]
+pub struct Contact {
+    pub id: u32,
+    /// Index into the fleet. Nothing about that ship may be shown or used that
+    /// isn't in the contact.
+    pub ship: usize,
+    /// Where it probably is.
+    pub position: Vec2,
+    /// Zero while unknown.
+    pub velocity: Vec2,
+    /// The ship is within this many metres of `position`.
+    pub error: f32,
+    /// Seconds since it was last observed.
+    pub age: f32,
+    pub source: Source,
+    /// Which way the guess is wrong. Length up to 1.
+    bias: Vec2,
+}
+
+/// Everything that a side knows.
+#[derive(Default)]
+pub struct Picture {
+    pub contacts: Vec<Contact>,
+    last_id: u32,
+}
+
+struct Observation {
+    source: Source,
+    error: f32,
+}
+
+impl Picture {
+    pub fn contact(&self, id: u32) -> Option<&Contact> {
+        self.contacts.iter().find(|contact| contact.id == id)
+    }
+
+    pub fn of_ship(&self, ship: usize) -> Option<&Contact> {
+        self.contacts.iter().find(|contact| contact.ship == ship)
+    }
+
+    /// Look around. `dt` is the time since the last look. Returns the ids of
+    /// new contacts.
+    pub fn update(
+        &mut self,
+        side: Side,
+        dt: f32,
+        fleet: &Fleet,
+        seabed: &Seabed,
+        visibility: f32,
+        random: &mut Random,
+    ) -> Vec<u32> {
+        let mut new = Vec::new();
+        for contact in &mut self.contacts {
+            contact.age += dt;
+            contact.position += contact.velocity * dt;
+            contact.error += DRIFT * dt;
+        }
+        for (index, ship) in fleet.ships.iter().enumerate() {
+            if fleet.side_of(index) != Some(side.other()) || ship.damage.is_lost() {
+                continue;
+            }
+            let Some(seen) = observe(side, index, fleet, seabed, visibility) else {
+                continue;
+            };
+            let known = self.contacts.iter_mut().find(|c| c.ship == index);
+            let contact = match known {
+                Some(contact) => contact,
+                None => {
+                    self.last_id += 1;
+                    new.push(self.last_id);
+                    self.contacts.push(Contact {
+                        id: self.last_id,
+                        ship: index,
+                        position: ship.position,
+                        velocity: Vec2::ZERO,
+                        error: f32::MAX,
+                        age: 0.0,
+                        source: seen.source,
+                        bias: Vec2::from_angle(random.range(0.0, 6.28)) * random.range(0.3, 1.0),
+                    });
+                    self.contacts.last_mut().expect("just added")
+                }
+            };
+            if seen.error > contact.error {
+                continue; // what is known already is better
+            }
+            contact.position = ship.position + contact.bias * seen.error;
+            contact.velocity = if seen.source == Source::Passive {
+                Vec2::ZERO
+            } else {
+                ship.forward() * ship.speed
+            };
+            contact.error = seen.error;
+            contact.age = 0.0;
+            contact.source = seen.source;
+        }
+        self.contacts.retain(|contact| {
+            let ship = &fleet.ships[contact.ship];
+            let sunk_in_sight = ship.damage.is_lost() && contact.age < 60.0;
+            contact.error < LOST && !sunk_in_sight
+        });
+        new
+    }
+}
+
+/// The best that any ship of `side` can tell about another ship right now.
+fn observe(
+    side: Side,
+    target: usize,
+    fleet: &Fleet,
+    seabed: &Seabed,
+    visibility: f32,
+) -> Option<Observation> {
+    let ship = &fleet.ships[target];
+    let top = ship.position.extend(ship.hull.length * 0.15);
+    let emits = fleet.radar_on(target);
+    let mut best: Option<Observation> = None;
+    // Directions and distances from which its radar is heard.
+    let mut heard: Vec<Vec2> = Vec::new();
+    for (index, observer) in fleet.ships.iter().enumerate() {
+        if fleet.side_of(index) != Some(side) || observer.damage.is_lost() {
+            continue;
+        }
+        let way = ship.position - observer.position;
+        let distance = way.length();
+        let height = observer
+            .equipment
+            .radar
+            .as_ref()
+            .map_or(15.0, |radar| radar.height);
+        let mast = observer.position.extend(height);
+        let horizon = horizon(mast.z, top.z);
+        if distance > horizon * LISTENING || !is_clear(seabed, mast, top) {
+            continue;
+        }
+        let range = observer.equipment.radar.as_ref().map_or(0.0, |r| r.range);
+        let mut offer = |source, error: f32| {
+            if best.as_ref().is_none_or(|best| error < best.error) {
+                best = Some(Observation { source, error });
+            }
+        };
+        if fleet.radar_on(index) && distance < horizon.min(range) {
+            offer(Source::Radar, 25.0 + distance * 0.002);
+        }
+        if distance < horizon.min(visibility * LOOKOUT) {
+            offer(Source::Visual, 50.0 + distance * 0.015);
+        }
+        if emits {
+            heard.push(way);
+        }
+    }
+    // Listeners in different places can work out the distance from the angle
+    // between the directions they hear it from.
+    if best.is_none() && !heard.is_empty() {
+        let nearest = heard
+            .iter()
+            .map(|way| way.length())
+            .fold(f32::MAX, f32::min);
+        let widest = heard
+            .iter()
+            .flat_map(|a| heard.iter().map(move |b| a.angle_to(*b).abs().sin()))
+            .fold(0.0, f32::max);
+        let crossing = nearest * BEARING_ERROR / widest.max(1e-4);
+        best = Some(Observation {
+            source: Source::Passive,
+            error: crossing.clamp(nearest * BEARING_ERROR, nearest * GUESS),
+        });
+    }
+    best
+}
+
+/// Does `side` notice this missile or torpedo right now?
+pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seabed) -> bool {
+    let at = projectile.position;
+    let flat = Vec2::new(at.x, at.z);
+    let is_torpedo = projectile.munition.role == Role::Torpedo;
+    fleet.ships.iter().enumerate().any(|(index, ship)| {
+        if fleet.side_of(index) != Some(side) || ship.damage.is_lost() {
+            return false;
+        }
+        let distance = ship.position.distance(flat);
+        if is_torpedo {
+            return distance < TORPEDO_HEARD;
+        }
+        let height = ship.equipment.radar.as_ref().map_or(15.0, |r| r.height);
+        let range = ship.equipment.radar.as_ref().map_or(0.0, |r| r.range);
+        let horizon = horizon(height, at.y.max(1.0));
+        let seen = distance < MISSILE_IN_SIGHT
+            || (fleet.radar_on(index) && distance < range)
+            // Its seeker is a small radar too.
+            || projectile.is_homing();
+        seen && distance < horizon
+            && is_clear(
+                seabed,
+                ship.position.extend(height),
+                flat.extend(at.y.max(1.0)),
+            )
+    })
+}
+
+/// Distance at which something can be seen over the curve of the Earth, from
+/// the heights of both ends.
+pub fn horizon(from: f32, to: f32) -> f32 {
+    (2.0 * EARTH * from.max(0.0)).sqrt() + (2.0 * EARTH * to.max(0.0)).sqrt()
+}
+
+/// How far a ship's radar sees other ships, and how far away they can hear it.
+pub fn radar_reach(ship: &Ship) -> (f32, f32) {
+    let Some(radar) = &ship.equipment.radar else {
+        return (0.0, 0.0);
+    };
+    let horizon = horizon(radar.height, ship.hull.length * 0.15);
+    (horizon.min(radar.range), horizon * LISTENING)
+}
+
+/// Is there no land in between? The third number is the height.
+pub fn is_clear(seabed: &Seabed, from: Vec3, to: Vec3) -> bool {
+    if seabed.is_empty() {
+        return true;
+    }
+    let distance = from.truncate().distance(to.truncate());
+    let steps = (distance / 150.0).ceil().clamp(1.0, 400.0);
+    (1..steps as usize).all(|i| {
+        let at = from.lerp(to, i as f32 / steps);
+        let ground = seabed.height(at.truncate()).unwrap_or(f32::MIN);
+        let share = i as f32 / steps;
+        let bulge = share * (1.0 - share) * distance * distance / (2.0 * EARTH);
+        ground < 0.0 || ground + bulge < at.z
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::combat::tests::{duel, order};
+
+    fn look(side: Side, fleet: &Fleet, seabed: &Seabed) -> Picture {
+        let mut picture = Picture::default();
+        picture.update(side, 1.0, fleet, seabed, 20_000.0, &mut Random::new(3));
+        picture
+    }
+
+    #[test]
+    fn radar_sees_to_the_horizon_and_gives_itself_away() {
+        let open_sea = Seabed::default();
+        let mut near = duel(30_000.0);
+        order(&mut near, 0, "radar active");
+        order(&mut near, 1, "radar passive");
+        let found = look(Side::Ally, &near, &open_sea);
+        assert_eq!(found.contacts[0].source, Source::Radar);
+        assert!(found.contacts[0].error < 200.0);
+        let heard = look(Side::Enemy, &near, &open_sea);
+        assert_eq!(heard.contacts[0].source, Source::Passive);
+        assert!(heard.contacts[0].error > 2000.0);
+
+        let mut far = duel(45_000.0);
+        order(&mut far, 0, "radar active");
+        order(&mut far, 1, "radar passive");
+        assert!(look(Side::Ally, &far, &open_sea).contacts.is_empty());
+        assert!(!look(Side::Enemy, &far, &open_sea).contacts.is_empty());
+
+        order(&mut near, 0, "radar passive");
+        assert!(look(Side::Ally, &near, &open_sea).contacts.is_empty());
+        assert!(look(Side::Enemy, &near, &open_sea).contacts.is_empty());
+        let close = duel(8000.0);
+        let seen = look(Side::Ally, &close, &open_sea);
+        assert!(!seen.contacts.is_empty(), "lookouts need no radar");
+    }
+
+    #[test]
+    fn a_distant_radar_stays_the_same_contact() {
+        let fleet = duel(55_000.0); // almost too far to be heard
+        let mut picture = Picture::default();
+        let (seabed, mut random) = (Seabed::default(), Random::new(3));
+        for _ in 0..20 {
+            picture.update(Side::Ally, 1.0, &fleet, &seabed, 20_000.0, &mut random);
+        }
+        assert_eq!(picture.contacts.len(), 1);
+        assert_eq!(picture.contacts[0].id, 1);
+    }
+
+    #[test]
+    fn contacts_fade_when_no_longer_seen() {
+        let mut fleet = duel(30_000.0);
+        order(&mut fleet, 0, "radar active");
+        let mut picture = look(Side::Ally, &fleet, &Seabed::default());
+        order(&mut fleet, 0, "radar passive");
+        order(&mut fleet, 1, "radar passive");
+        let mut random = Random::new(1);
+        let sea = Seabed::default();
+        let mut later = |seconds: usize| {
+            for _ in 0..seconds {
+                picture.update(Side::Ally, 1.0, &fleet, &sea, 20_000.0, &mut random);
+            }
+            picture.contacts.first().map(|contact| contact.error)
+        };
+        assert!(later(100).unwrap() > 1000.0);
+        assert!(later(1800).is_none());
+    }
+}

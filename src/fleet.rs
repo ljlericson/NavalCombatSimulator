@@ -1,0 +1,740 @@
+//! Naval groups: which ships belong together, and carrying out their orders.
+//! What an order can say is defined in `orders.rs`.
+
+use std::{
+    collections::{BTreeMap, VecDeque},
+    f32::consts::TAU,
+};
+
+use glam::Vec2;
+
+use crate::data::{Level, Side};
+use crate::navigation::{Chart, Seabed};
+use crate::orders::{Department, Order, RadarMode, direction};
+use crate::ship::{Detour, KNOT, Pace, Ship, Track, UNDER_KEEL};
+use crate::waves::Sea;
+
+/// How often each ship looks out for others, in seconds.
+const LOOKOUT_INTERVAL: f32 = 1.0;
+/// Ships plan this many steps of this many seconds ahead.
+const STEPS: usize = 30;
+const STEP: f32 = 4.0;
+/// Headings that are considered when avoiding others.
+const HEADINGS: i32 = 16;
+/// Seconds after which a ship rather goes a long way around than waits.
+const PATIENCE: f32 = 40.0;
+/// Room that ships like to keep between them, in ship lengths.
+const ELBOW_ROOM: f32 = 0.5;
+/// Metres per second below which a damaged ship is left behind.
+const CRIPPLED: f32 = 2.0;
+
+#[derive(Default)]
+pub struct Fleet {
+    pub ships: Vec<Ship>,
+    pub groups: Vec<Group>,
+    /// Seconds until each ship looks out for others again.
+    lookout: Vec<f32>,
+}
+
+pub struct Group {
+    pub name: String,
+    /// Indices into `Fleet::ships`.
+    pub members: Vec<usize>,
+    /// How fast the group sails, if all of its ships can.
+    pub knots: f32,
+    pub side: Side,
+    pub radar: RadarMode,
+    /// The contact to attack. Fire control clears it when it is done.
+    pub attack: Option<u32>,
+    queues: BTreeMap<Department, Queue>,
+}
+
+#[derive(Default)]
+struct Queue {
+    current: Option<Order>,
+    waiting: VecDeque<Order>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Instead of what the department is doing.
+    Now,
+    /// After everything it already has to do.
+    Later,
+}
+
+impl Group {
+    pub fn new(name: String, knots: f32, members: Vec<usize>) -> Self {
+        Self {
+            name,
+            members,
+            knots,
+            side: Side::Ally,
+            radar: RadarMode::Active,
+            attack: None,
+            queues: BTreeMap::new(),
+        }
+    }
+
+    /// What the group is doing, followed by what it will do next.
+    pub fn orders(&self) -> impl Iterator<Item = &Order> {
+        self.queues
+            .values()
+            .flat_map(|queue| queue.current.iter().chain(&queue.waiting))
+    }
+}
+
+impl Fleet {
+    pub fn new(ships: Vec<Ship>, groups: Vec<Group>) -> Self {
+        // Spread over time, so that they don't all look in the same frame.
+        let count = ships.len() as f32;
+        let lookout = (0..ships.len())
+            .map(|i| i as f32 / count * LOOKOUT_INTERVAL)
+            .collect();
+        Self {
+            ships,
+            groups,
+            lookout,
+        }
+    }
+
+    /// Take over the groups of a level. Groups that already exist keep their
+    /// orders, also when renamed; ships that change group stop. Returns what is
+    /// wrong with the level.
+    pub fn set_groups(&mut self, level: &Level) -> Vec<String> {
+        let mut problems = Vec::new();
+        let old_groups: Vec<_> = (0..self.ships.len()).map(|i| self.group_of(i)).collect();
+        let mut old: Vec<Option<Group>> = std::mem::take(&mut self.groups)
+            .into_iter()
+            .map(Some)
+            .collect();
+        // Where each new group comes from.
+        let mut sources = Vec::new();
+        for (index, group) in level.groups.iter().enumerate() {
+            let named = |name: &str| {
+                old.iter()
+                    .position(|g| g.as_ref().is_some_and(|g| g.name == name))
+            };
+            let renamed = || {
+                let old_name = &old.get(index)?.as_ref()?.name;
+                let is_gone = level.groups.iter().all(|g| g.name != *old_name);
+                is_gone.then_some(index)
+            };
+            let source = named(&group.name).or_else(renamed);
+            let taken = source.and_then(|source| old[source].take());
+            let mut taken =
+                taken.unwrap_or_else(|| Group::new(String::new(), group.speed, Vec::new()));
+            if source.is_none() {
+                taken.radar = group.radar;
+            }
+            taken.side = group.side;
+            taken.name = group.name.clone();
+            taken.members.clear();
+            self.groups.push(taken);
+            sources.push(source);
+        }
+        for (index, ship) in self.ships.iter_mut().enumerate() {
+            if ship.damage.is_lost() {
+                continue;
+            }
+            let placement = level.ships.get(ship.placement);
+            let name = placement.and_then(|placement| placement.group.as_ref());
+            let group = name.and_then(|name| level.groups.iter().position(|g| g.name == *name));
+            if let (Some(name), None) = (name, group) {
+                problems.push(format!("there is no naval group called '{name}'"));
+            }
+            if let Some(group) = group {
+                self.groups[group].members.push(index);
+            }
+            if group.and_then(|group| sources[group]) != old_groups[index] {
+                ship.stop();
+            }
+        }
+        problems
+    }
+
+    /// The group that a ship belongs to.
+    pub fn group_of(&self, ship: usize) -> Option<usize> {
+        self.groups.iter().position(|g| g.members.contains(&ship))
+    }
+
+    /// Which side a ship is on. `None` if it isn't in a group.
+    pub fn side_of(&self, ship: usize) -> Option<Side> {
+        self.group_of(ship).map(|group| self.groups[group].side)
+    }
+
+    pub fn has_enemies(&self) -> bool {
+        self.groups.iter().any(|group| group.side == Side::Enemy)
+    }
+
+    /// Is the ship sending out radar waves right now?
+    pub fn radar_on(&self, ship: usize) -> bool {
+        let state = &self.ships[ship];
+        state.equipment.radar.is_some()
+            && state.damage.radar_works
+            && self
+                .group_of(ship)
+                .is_some_and(|group| self.groups[group].radar == RadarMode::Active)
+    }
+
+    /// Take a lost ship out of its group.
+    pub fn dismiss(&mut self, ship: usize) {
+        for group in &mut self.groups {
+            group.members.retain(|member| *member != ship);
+        }
+    }
+
+    /// Take back an order, counted as in `Group::orders`.
+    pub fn cancel(&mut self, group: usize, mut index: usize) {
+        let mut stopped = None;
+        for queue in self.groups[group].queues.values_mut() {
+            let active = usize::from(queue.current.is_some());
+            if index < active {
+                stopped = queue.current.take();
+                break;
+            }
+            index -= active;
+            if index < queue.waiting.len() {
+                queue.waiting.remove(index);
+                break;
+            }
+            index -= queue.waiting.len();
+        }
+        // Break off what the group was doing.
+        match stopped {
+            Some(Order::MoveBy { .. } | Order::MoveTo { .. }) => self.begin(group, &Order::Stop),
+            Some(Order::Attack { .. }) => self.begin(group, &Order::CeaseFire),
+            _ => {}
+        }
+    }
+
+    /// The middle of a group, if it has any ships.
+    pub fn center(&self, group: usize) -> Option<Vec2> {
+        let members = &self.groups.get(group)?.members;
+        let sum: Vec2 = members.iter().map(|&i| self.ships[i].position).sum();
+        (!members.is_empty()).then(|| sum / members.len() as f32)
+    }
+
+    /// Does nothing if there is no such group.
+    pub fn give(&mut self, group: usize, order: Order, when: When) {
+        if group >= self.groups.len() {
+            return;
+        }
+        if when == When::Now && order == Order::CeaseFire {
+            self.groups[group].queues.remove(&Department::Weapons);
+        }
+        // Changing speed shouldn't end the move it is meant for.
+        if when == When::Now && order.is_instant() {
+            self.begin(group, &order);
+            return;
+        }
+        let queues = &mut self.groups[group].queues;
+        let queue = queues.entry(order.department()).or_default();
+        if when == When::Now {
+            queue.current = None;
+            queue.waiting.clear();
+        }
+        queue.waiting.push_back(order);
+    }
+
+    /// Returns the orders that were finished, with the index of their group.
+    pub fn update(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) -> Vec<(usize, Order)> {
+        let finished = self.work_through_orders();
+        self.plan_one_route(seabed);
+        self.move_ships(dt, seabed, sea);
+        finished
+    }
+
+    fn work_through_orders(&mut self) -> Vec<(usize, Order)> {
+        let mut finished = Vec::new();
+        for group in 0..self.groups.len() {
+            let departments: Vec<_> = self.groups[group].queues.keys().copied().collect();
+            for department in departments {
+                let queue = |fleet: &mut Self| {
+                    let queues = &mut fleet.groups[group].queues;
+                    std::mem::take(queues.get_mut(&department).expect("key was just listed"))
+                };
+                let mut work = queue(self);
+                if let Some(order) = work.current
+                    && self.is_finished(group, &order)
+                {
+                    work.current = None;
+                    finished.push((group, order));
+                }
+                if work.current.is_none()
+                    && let Some(order) = work.waiting.pop_front()
+                {
+                    self.begin(group, &order);
+                    work.current = Some(order);
+                }
+                self.groups[group].queues.insert(department, work);
+            }
+        }
+        finished
+    }
+
+    fn begin(&mut self, group: usize, order: &Order) {
+        match *order {
+            Order::MoveBy { distance, heading } => {
+                self.move_group(group, direction(heading) * distance);
+            }
+            Order::MoveTo { position } => {
+                if let Some(center) = self.center(group) {
+                    self.move_group(group, Vec2::from(position) - center);
+                }
+            }
+            Order::SetSpeed { knots } => self.groups[group].knots = knots,
+            Order::Stop => {
+                for &ship in &self.groups[group].members {
+                    self.ships[ship].stop();
+                }
+            }
+            Order::Attack { contact } => self.groups[group].attack = Some(contact),
+            Order::CeaseFire => self.groups[group].attack = None,
+            Order::Radar { mode } => self.groups[group].radar = mode,
+        }
+    }
+
+    fn is_finished(&self, group: usize, order: &Order) -> bool {
+        let mut ships = self.groups[group].members.iter().map(|&i| &self.ships[i]);
+        match order {
+            Order::MoveBy { .. } | Order::MoveTo { .. } => {
+                ships.all(|ship| ship.is_idle() || ship.top_speed() < CRIPPLED)
+            }
+            Order::Attack { .. } => self.groups[group].attack.is_none(),
+            Order::SetSpeed { .. } | Order::CeaseFire | Order::Radar { .. } => order.is_instant(),
+            Order::Stop => ships.all(|ship| ship.speed < 0.1),
+        }
+    }
+
+    /// Every ship moves by the same amount, which keeps the formation.
+    fn move_group(&mut self, group: usize, by: Vec2) {
+        for &index in &self.groups[group].members {
+            let ship = &mut self.ships[index];
+            ship.sail_to(ship.position + by);
+        }
+    }
+
+    /// Finding a route can take several milliseconds, so a large fleet spreads
+    /// that over many frames.
+    fn plan_one_route(&mut self, seabed: &mut Seabed) {
+        let waiting = |(i, ship): (usize, &Ship)| ship.wants_route().map(|to| (i, to));
+        let Some((index, to)) = self.ships.iter().enumerate().find_map(waiting) else {
+            return;
+        };
+        let chart = chart_for(&self.ships[index], seabed);
+        let berth = self.find_berth(index, to, chart.as_deref());
+        let ship = &mut self.ships[index];
+        ship.set_route(match chart {
+            Some(chart) => chart.route(ship.position, berth),
+            None => vec![berth],
+        });
+    }
+
+    /// The place closest to `to` where the ship can lie without being in the
+    /// way of others. Without this, a formation sent to the coast would crowd
+    /// into the same corner.
+    fn find_berth(&self, index: usize, to: Vec2, chart: Option<&Chart>) -> Vec2 {
+        let ship = &self.ships[index];
+        let taken: Vec<Vec2> = self
+            .ships
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| *i != index && !other.damage.is_lost())
+            .filter_map(|(_, other)| match other.route().last() {
+                Some(goal) => Some(*goal),
+                None => other.is_idle().then_some(other.position),
+            })
+            .collect();
+        let is_free = |at: Vec2, room: f32| taken.iter().all(|t| t.distance(at) > room);
+        let length = ship.hull.length;
+        let center = chart.map_or(to, |chart| chart.nearest_reachable(ship.position, to));
+        // Exactly where it was told to go, a tight formation is intended.
+        if center == to && is_free(to, length * 0.5) {
+            return to;
+        }
+        (0..60)
+            .flat_map(|ring| {
+                let spots = (ring * 6).max(1);
+                (0..spots).map(move |i| {
+                    let angle = i as f32 / spots as f32 * TAU;
+                    center + Vec2::from_angle(angle) * ring as f32 * length * 0.5
+                })
+            })
+            .find(|&at| {
+                let reachable = chart.is_none_or(|chart| chart.is_reachable(ship.position, at));
+                reachable && is_free(at, length * 1.6)
+            })
+            .unwrap_or(center)
+    }
+
+    fn move_ships(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) {
+        for group in &self.groups {
+            let members = group.members.iter();
+            let speed = members
+                .map(|&i| self.ships[i].top_speed())
+                .filter(|speed| *speed > CRIPPLED) // nobody waits for these
+                .fold(group.knots * KNOT, f32::min);
+            for &member in &group.members {
+                self.ships[member].ordered_speed = speed;
+            }
+        }
+        for index in 0..self.ships.len() {
+            if self.is_place_taken(index) {
+                self.ships[index].stop();
+            }
+            let ship = &self.ships[index];
+            let chart = (!ship.is_idle()).then(|| chart_for(ship, seabed)).flatten();
+            self.lookout[index] -= dt;
+            if self.lookout[index] <= 0.0 {
+                self.lookout[index] += LOOKOUT_INTERVAL.max(dt);
+                self.ships[index].detour = self.find_detour(index, chart.as_deref());
+            }
+            self.ships[index].update(dt, chart.as_deref(), seabed, sea);
+        }
+    }
+
+    /// Has the ship come close to its destination, only to find another one
+    /// lying there? That happens where the coast leaves little room.
+    fn is_place_taken(&self, index: usize) -> bool {
+        let ship = &self.ships[index];
+        let Some(goal) = ship.route().last().copied() else {
+            return false;
+        };
+        ship.position.distance(goal) < ship.hull.length * 2.5
+            && self.ships.iter().any(|other| {
+                let room = (ship.hull.length + other.hull.length) * 0.6;
+                other.is_idle() && !other.damage.is_lost() && other.position.distance(goal) < room
+            })
+    }
+
+    /// The smallest deviation from the route that keeps clear of all other
+    /// ships, given what those intend to do now.
+    fn find_detour(&self, index: usize, chart: Option<&Chart>) -> Detour {
+        let ship = &self.ships[index];
+        if ship.route().is_empty() {
+            return Detour::default();
+        }
+        let reach = |ship: &Ship| {
+            ship.hull.length + ship.speed.max(ship.ordered_speed) * STEPS as f32 * STEP
+        };
+        let others: Vec<(&Ship, Vec<Track>)> = self
+            .ships
+            .iter()
+            .enumerate()
+            .filter(|(i, other)| {
+                let distance = other.position.distance(ship.position);
+                *i != index && !other.damage.is_lost() && distance < reach(ship) + reach(other)
+            })
+            .map(|(_, other)| (other, other.predict(other.detour, STEPS, STEP)))
+            .collect();
+
+        let cost = |detour: Detour| {
+            let mut cost = detour.turn.abs()
+                + match detour.pace {
+                    Pace::Normal => 0.0,
+                    Pace::Swift => 0.1,
+                    Pace::Half => 0.3,
+                    // Waiting gets less attractive the longer it takes.
+                    Pace::Stop => 0.5 + ship.waited / PATIENCE,
+                };
+            if detour != ship.detour {
+                cost += 0.1; // don't keep changing course
+            }
+            let tracks = ship.predict(detour, STEPS, STEP);
+            cost += danger(ship, &tracks, &others);
+            if detour != Detour::default()
+                && let Some(chart) = chart
+                && !chart.is_clear(ship.position, tracks[STEPS / 2].position)
+            {
+                cost += 5.0;
+            }
+            cost
+        };
+
+        let mut best = Detour::default();
+        let mut best_cost = cost(best);
+        if best_cost <= 0.1 {
+            return best; // nobody near
+        }
+        for i in 1 - HEADINGS / 2..=HEADINGS / 2 {
+            for pace in [Pace::Normal, Pace::Swift, Pace::Half, Pace::Stop] {
+                let turn = i as f32 * TAU / HEADINGS as f32;
+                let detour = Detour { turn, pace };
+                let cost = cost(detour);
+                if cost < best_cost {
+                    (best, best_cost) = (detour, cost);
+                }
+            }
+        }
+        best
+    }
+}
+
+/// 0 if the ship keeps well clear of the others, very high if it hits one.
+fn danger(ship: &Ship, tracks: &[Track], others: &[(&Ship, Vec<Track>)]) -> f32 {
+    let mut danger = 0.0;
+    for (other, other_tracks) in others {
+        let room = (ship.hull.length + other.hull.length) * 0.5 * ELBOW_ROOM;
+        let longest = (ship.hull.length + other.hull.length) * 0.5 + room;
+        // Ships that already are too close must still be able to separate.
+        let gap_now = gap(ship, &ship.track(), other, &other.track());
+        let too_close = (room * 0.3).min(gap_now - 1.0);
+        let (mut worst, mut sum): (f32, f32) = (0.0, 0.0);
+        for (step, (a, b)) in tracks.iter().zip(other_tracks).enumerate() {
+            if a.position.distance_squared(b.position) > longest * longest {
+                continue;
+            }
+            let gap = gap(ship, a, other, b);
+            let nearness = (1.0 - gap / room).max(0.0);
+            sum += nearness;
+            worst = worst.max(nearness);
+            if gap < too_close {
+                let soon = 1.0 - step as f32 / STEPS as f32;
+                worst = worst.max(20.0 + 20.0 * soon);
+            }
+        }
+        danger += worst + sum / STEPS as f32;
+    }
+    danger
+}
+
+/// Metres between the outlines of two ships, or less than 0 if they overlap.
+fn gap(a: &Ship, a_track: &Track, b: &Ship, b_track: &Track) -> f32 {
+    // An outline is everything within half the beam of a line along the ship.
+    let half_line = |ship: &Ship, track: &Track| {
+        track.forward() * (ship.hull.length - ship.hull.beam).max(0.0) * 0.5
+    };
+    let (a_half, b_half) = (half_line(a, a_track), half_line(b, b_track));
+    let apart = b_track.position - a_track.position;
+    let half_beams = (a.hull.beam + b.hull.beam) * 0.5;
+
+    let cross = a_half.perp_dot(b_half);
+    if cross != 0.0 {
+        let along_a = apart.perp_dot(b_half) / cross;
+        let along_b = apart.perp_dot(a_half) / cross;
+        if along_a.abs() <= 1.0 && along_b.abs() <= 1.0 {
+            return -half_beams; // the lines cross
+        }
+    }
+    // Otherwise the shortest connection starts at one of the ends.
+    let to_line = |point: Vec2, half: Vec2| {
+        let along = point.dot(half) / half.length_squared().max(1e-6);
+        point.distance(half * along.clamp(-1.0, 1.0))
+    };
+    let nearest = to_line(apart + b_half, a_half)
+        .min(to_line(apart - b_half, a_half))
+        .min(to_line(a_half - apart, b_half))
+        .min(to_line(-a_half - apart, b_half));
+    nearest - half_beams
+}
+
+fn chart_for(ship: &Ship, seabed: &mut Seabed) -> Option<std::rc::Rc<Chart>> {
+    seabed.chart(ship.hull.draught + UNDER_KEEL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::Catalog;
+    use crate::ship::Hull;
+    use crate::terrain::Heightmap;
+    use std::rc::Rc;
+
+    const CALM: Sea = Sea {
+        wave_length: 10.0,
+        wave_height: 0.1,
+        time: 0.0,
+    };
+
+    fn fleet(positions: &[[f32; 2]]) -> Fleet {
+        let hull = Hull {
+            length: 154.0,
+            beam: 20.0,
+            draught: 9.4,
+            max_speed: 15.0,
+            turning_radius: 250.0,
+            displacement: 8000.0,
+        };
+        let ships = positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Ship::new(hull.clone(), i, Vec2::from(*p), 0.0, &CALM))
+            .collect();
+        let members = (0..positions.len()).collect();
+        Fleet::new(ships, vec![Group::new("Test".into(), 25.0, members)])
+    }
+
+    /// Returns the seconds until all orders are done. Fails if a ship runs
+    /// aground or into another one.
+    fn run(fleet: &mut Fleet, seabed: &mut Seabed, limit: f32) -> f32 {
+        let dt = 0.1;
+        let mut time = 0.0;
+        while fleet.groups.iter().any(|g| g.orders().next().is_some()) {
+            fleet.update(dt, seabed, &CALM);
+            for (i, a) in fleet.ships.iter().enumerate() {
+                let ground = seabed.height(a.position);
+                assert!(ground.is_none_or(|h| h < -9.4), "aground after {time} s");
+                for (j, b) in fleet.ships.iter().enumerate().skip(i + 1) {
+                    assert!(
+                        gap(a, &a.track(), b, &b.track()) > 0.0,
+                        "{i} hit {j} after {time} s"
+                    );
+                }
+            }
+            time += dt;
+            assert!(time < limit, "still going after {time} s");
+        }
+        time
+    }
+
+    #[test]
+    fn a_group_moves_and_keeps_its_formation() {
+        let start = [[0.0, 0.0], [300.0, 0.0], [0.0, 400.0]];
+        let mut fleet = fleet(&start);
+        fleet.give(0, "move 2 km west".parse().unwrap(), When::Now);
+        run(&mut fleet, &mut Seabed::default(), 900.0);
+        for (ship, start) in fleet.ships.iter().zip(start) {
+            let goal = Vec2::from(start) - Vec2::new(2000.0, 0.0);
+            assert!(ship.position.distance(goal) < 120.0, "{}", ship.position);
+        }
+    }
+
+    #[test]
+    fn orders_queue_up_or_replace_each_other() {
+        let mut fleet = fleet(&[[0.0, 0.0]]);
+        let mut seabed = Seabed::default();
+        fleet.give(0, "move 9 km north".parse().unwrap(), When::Now);
+        fleet.give(0, Order::SetSpeed { knots: 10.0 }, When::Later);
+        fleet.update(0.1, &mut seabed, &CALM);
+        assert_eq!(fleet.groups[0].orders().count(), 2);
+        assert_eq!(fleet.groups[0].knots, 25.0, "must wait for the move");
+
+        fleet.give(0, Order::SetSpeed { knots: 15.0 }, When::Now);
+        assert_eq!(fleet.groups[0].knots, 15.0);
+        assert_eq!(fleet.groups[0].orders().count(), 2, "must not end the move");
+
+        fleet.give(0, Order::Stop, When::Now);
+        assert_eq!(fleet.groups[0].orders().count(), 1);
+        run(&mut fleet, &mut seabed, 200.0);
+        assert!(fleet.ships[0].speed < 0.1);
+    }
+
+    #[test]
+    fn orders_can_be_cancelled() {
+        let mut fleet = fleet(&[[0.0, 0.0]]);
+        let mut seabed = Seabed::default();
+        for text in ["move 9 km north", "move 1 km east", "stop"] {
+            fleet.give(0, text.parse().unwrap(), When::Later);
+        }
+        fleet.update(0.1, &mut seabed, &CALM);
+        fleet.cancel(0, 1);
+        let left: Vec<_> = fleet.groups[0].orders().map(Order::to_string).collect();
+        assert_eq!(left, ["move 9 km north", "stop"]);
+        fleet.cancel(0, 0);
+        assert!(fleet.ships[0].is_idle());
+        run(&mut fleet, &mut seabed, 60.0);
+    }
+
+    #[test]
+    fn regrouping_keeps_orders_of_the_others() {
+        let mut fleet = fleet(&[[0.0, 0.0], [500.0, 0.0]]);
+        let placement = |group: &str| crate::data::ShipPlacement {
+            ship: "a".into(),
+            position: [0.0, 0.0],
+            heading: 0.0,
+            group: Some(group.into()),
+        };
+        let mut level = Level::default();
+        level.add_group();
+        level.add_group();
+        level.ships = vec![placement("Group 1"), placement("Group 1")];
+        assert!(fleet.set_groups(&level).is_empty());
+        fleet.give(0, "move 5 km north".parse().unwrap(), When::Now);
+        fleet.update(0.1, &mut Seabed::default(), &CALM);
+
+        level.rename_group(0, "Red".into());
+        level.ships[1].group = Some("Group 2".into());
+        assert!(fleet.set_groups(&level).is_empty());
+        assert_eq!(fleet.groups[0].name, "Red");
+        assert_eq!(fleet.groups[0].orders().count(), 1);
+        assert!(!fleet.ships[0].is_idle() && fleet.ships[1].is_idle());
+
+        level.remove_group(0);
+        fleet.set_groups(&level);
+        assert_eq!(fleet.groups[0].name, "Group 2");
+        assert!(fleet.ships[0].is_idle() && fleet.group_of(1) == Some(0));
+    }
+
+    #[test]
+    fn crossing_groups_do_not_collide() {
+        let mut fleet = fleet(&[[0.0, 0.0], [3000.0, 0.0]]);
+        fleet.groups = vec![
+            Group::new("A".into(), 20.0, vec![0]),
+            Group::new("B".into(), 20.0, vec![1]),
+        ];
+        fleet.give(0, "move 3 km east".parse().unwrap(), When::Now);
+        fleet.give(1, "move 3 km west".parse().unwrap(), When::Now);
+        run(&mut fleet, &mut Seabed::default(), 1200.0);
+    }
+
+    #[test]
+    fn ships_from_all_sides_can_cross() {
+        let around: Vec<[f32; 2]> = (0..6)
+            .map(|i| (direction(i as f32 * 60.0) * 2500.0).to_array())
+            .collect();
+        let mut fleet = fleet(&around);
+        fleet.groups = (0..6)
+            .map(|i| Group::new(format!("{i}"), 20.0, vec![i]))
+            .collect();
+        for (i, from) in around.iter().enumerate() {
+            let position = from.map(|p| -p);
+            fleet.give(i, Order::MoveTo { position }, When::Now);
+        }
+        run(&mut fleet, &mut Seabed::default(), 2000.0);
+    }
+
+    #[test]
+    fn a_tight_formation_can_turn_around() {
+        let mut fleet = fleet(&[[1112.0, 1416.0], [1045.0, 1355.0]]);
+        fleet.give(0, "move 1 km south".parse().unwrap(), When::Now);
+        fleet.give(0, "move 1 km west".parse().unwrap(), When::Later);
+        run(&mut fleet, &mut Seabed::default(), 1500.0);
+    }
+
+    #[test]
+    fn ships_sent_to_one_place_spread_out() {
+        let start: Vec<_> = (0..6).map(|i| [i as f32 * 300.0, 0.0]).collect();
+        let mut fleet = fleet(&start);
+        fleet.groups = (0..6)
+            .map(|i| Group::new(format!("{i}"), 20.0, vec![i]))
+            .collect();
+        for i in 0..6 {
+            fleet.give(i, "move to 800 -4000".parse().unwrap(), When::Now);
+        }
+        run(&mut fleet, &mut Seabed::default(), 1500.0);
+        for ship in &fleet.ships {
+            assert!(ship.position.distance(Vec2::new(800.0, -4000.0)) < 700.0);
+        }
+    }
+
+    /// From inside the harbour out to the open sea west of the city: the
+    /// straight line crosses the whole city.
+    #[test]
+    fn a_group_finds_its_way_out_of_wellington_harbour() {
+        let catalog = Catalog::load().0;
+        let path = catalog.heightmap_path("wellington").unwrap();
+        let map = Heightmap::load(&path, &catalog.terrains["wellington"]).unwrap();
+        let corner = Vec2::splat(-map.size() * 0.5);
+        let mut seabed = Seabed::new(vec![(Rc::new(map), corner)]);
+        let mut fleet = fleet(&[[1500.0, -3500.0], [1900.0, -3500.0], [1700.0, -3100.0]]);
+        let goal = Vec2::new(-12_000.0, 9000.0);
+        let order = Order::MoveTo {
+            position: goal.to_array(),
+        };
+        fleet.give(0, order, When::Now);
+        run(&mut fleet, &mut seabed, 6000.0);
+        let end = fleet.center(0).unwrap();
+        assert!(end.distance(goal) < 300.0, "ended at {end}");
+    }
+}

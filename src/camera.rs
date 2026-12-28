@@ -155,7 +155,7 @@ impl Camera {
         perspective_infinite_reverse(fov_y, aspect, NEAR)
     }
 
-    fn forward(&self) -> Vec3 {
+    pub fn forward(&self) -> Vec3 {
         let (yaw_sin, yaw_cos) = self.yaw.sin_cos();
         let (pitch_sin, pitch_cos) = self.pitch.sin_cos();
         Vec3::new(yaw_sin * pitch_cos, pitch_sin, -yaw_cos * pitch_cos)

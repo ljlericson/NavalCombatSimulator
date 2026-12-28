@@ -1,0 +1,136 @@
+{
+  "name": "Fleet action",
+  "sea_state": 4,
+  "weather": {
+    "cloud_coverage": 0.45,
+    "cloud_base": 1300,
+    "visibility_km": 30,
+    "sun_heading": 60,
+    "sun_elevation": 40
+  },
+  "ships": [
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -24258,
+        15631
+      ],
+      "heading": 55,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -23742,
+        16369
+      ],
+      "heading": 55,
+      "group": "Alpha"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -18258,
+        24631
+      ],
+      "heading": 55,
+      "group": "Bravo"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -17742,
+        25369
+      ],
+      "heading": 55,
+      "group": "Bravo"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        25258,
+        -16631
+      ],
+      "heading": 235,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        24742,
+        -17369
+      ],
+      "heading": 235,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        17258,
+        -24631
+      ],
+      "heading": 235,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        16742,
+        -25369
+      ],
+      "heading": 235,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "An enemy strike group of about your size is somewhere to the north-east. Find it and break it before it breaks you. Two groups that listen from different places can work out where a radar is without switching on their own.",
+    "zones": [],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      }
+    ]
+  },
+  "land": []
+}
