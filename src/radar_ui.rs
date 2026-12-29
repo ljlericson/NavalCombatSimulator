@@ -25,7 +25,7 @@ use crate::world_ui::{
 
 /// Width and height of the small one, in points.
 const SIZE: f32 = 300.0;
-/// The time and the goals cover this much of the top of the large map, in points.
+/// The time and the goals cover this much of the bottom of the large map, in points.
 const STATUS_ROOM: f32 = 150.0;
 /// Metres from the middle to the edge.
 const NEAREST: f32 = 1_500.0;
@@ -126,7 +126,7 @@ impl Map {
     fn new(rect: Rect, view: &MapView, middle: Vec2) -> Self {
         let mut free = rect;
         if view.is_open {
-            *free.top_mut() += STATUS_ROOM.min(rect.height() * 0.3);
+            *free.bottom_mut() -= STATUS_ROOM.min(rect.height() * 0.3);
         }
         Self {
             rect,
@@ -705,6 +705,11 @@ fn left(scene: &Scene) -> f32 {
     if scene.reveal { 384.0 } else { 12.0 }
 }
 
+/// Where the small map ends on the right, with its frame.
+pub fn right(scene: &Scene) -> f32 {
+    left(scene) + SIZE + 20.0
+}
+
 /// The map follows the selected group, or else the ships near the camera.
 fn middle(scene: &Scene, command: &Command) -> Vec2 {
     let selected = command.selected_group();
@@ -1037,11 +1042,11 @@ mod tests {
         let map = Map::new(rect, &view, Vec2::ZERO);
         let place = Vec2::new(12_345.0, -2_345.0);
         assert!(map.to_world(map.to_screen(place)).distance(place) < 1.0);
-        // North is up, and the range fits between the goals and the edge.
+        // North is up, and the range fits between the edge and the goals.
         let north = map.to_screen(map.center - Vec2::Y * view.range);
-        assert!((north.y - STATUS_ROOM).abs() < 0.1);
+        assert!((north.y - rect.top()).abs() < 0.1);
         let south = map.to_screen(map.center + Vec2::Y * view.range);
-        assert!((south.y - rect.bottom()).abs() < 0.1);
+        assert!((south.y - (rect.bottom() - STATUS_ROOM)).abs() < 0.1);
 
         view.zoom(1e9);
         assert_eq!(view.range, FURTHEST);

@@ -9,7 +9,7 @@ use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Slider
 use glam::{Vec2, Vec4};
 
 use crate::combat::weapons::Role;
-use crate::combat_ui::{contact_color, describe_contact, draw_marks};
+use crate::combat_ui::{contact_color, describe_contact, draw_marks, room_for_messages};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
 use crate::events::GameEvent;
@@ -23,7 +23,7 @@ use crate::ship::{KNOT, Ship};
 use crate::theme::{self, wide_button};
 use crate::world_ui::{ENEMY_COLOR, ROUTE_COLOR, SELECTED_COLOR, Viewport, group_labels};
 
-const PANEL_WIDTH: f32 = 292.0;
+pub const PANEL_WIDTH: f32 = 292.0;
 /// Seconds for which a message stays on the screen.
 const MESSAGE_TIME: f64 = 8.0;
 /// More of them would push the rest of the panel out of sight.
@@ -958,8 +958,12 @@ impl Command {
         if self.messages.is_empty() {
             return;
         }
+        // Above the time and the goals, and not on top of a request to fire.
+        let free = room_for_messages(context);
         egui::Area::new(egui::Id::unique("messages"))
-            .anchor(Align2::CENTER_BOTTOM, [0.0, -20.0])
+            .fixed_pos(free.center_bottom())
+            .pivot(Align2::CENTER_BOTTOM)
+            .constrain_to(free)
             .interactable(false)
             .show(context, |ui| {
                 theme::frame().show(ui, |ui| {

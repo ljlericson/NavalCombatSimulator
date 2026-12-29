@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Stroke, Ui};
+use egui::{
+    Align, Align2, Color32, ComboBox, DragValue, Id, LayerId, Layout, Order, Pos2, Rect, RichText,
+    Stroke, Ui, pos2, vec2,
+};
 use glam::Vec2;
 
 use crate::combat::fire_control::{Alert, Answer, Plan, Purpose, Request};
@@ -11,12 +14,12 @@ use crate::combat::projectiles::Projectile;
 use crate::combat::scenario::{Goal, Scenario};
 use crate::combat::sensors::{Contact, INSPECTION_RANGE, Source, Standing};
 use crate::combat::weapons::Role;
-use crate::command::Command;
+use crate::command::{Command, PANEL_WIDTH};
 use crate::data::{Catalog, Level, ShipClass, Side};
 use crate::dev_menu::{Change, WARNING};
 use crate::events::GameEvent;
 use crate::planning_ui::{Planning, Start};
-use crate::radar_ui::RadarScope;
+use crate::radar_ui::{self, RadarScope};
 use crate::scene::Scene;
 use crate::ship::Ship;
 use crate::theme;
@@ -25,6 +28,12 @@ use crate::world_ui::{
 };
 
 const REQUEST_WIDTH: f32 = 380.0;
+/// With the frame around it. The time and the goals are just as wide.
+const BLOCK: f32 = REQUEST_WIDTH + 20.0;
+/// Between the panels and the edge of the window, and between two panels.
+const MARGIN: f32 = 12.0;
+const STATUS: &str = "battle status";
+const REQUESTS: &str = "requests";
 const SPEEDS: [f32; 4] = [1.0, 5.0, 10.0, 20.0];
 
 pub struct BattleUi {
@@ -123,7 +132,8 @@ impl BattleUi {
         command: &mut Command,
     ) -> Decision {
         if !scene.fleet.has_enemies() {
-            status_bar(context, scene);
+            let places = Places::new(context.content_rect(), radar_ui::right(scene));
+            status_bar(context, places.status, scene);
             return Decision::None;
         }
         // The level may have been edited behind the window.
@@ -148,9 +158,13 @@ impl BattleUi {
                 None => {}
             }
         } else {
-            let bottom = status_bar(context, scene);
-            let bottom = show_warning(context, bottom + 8.0, scene);
-            self.show_requests(context, bottom + 8.0, scene, command);
+            let places = Places::new(context.content_rect(), radar_ui::right(scene));
+            let status = status_bar(context, places.status, scene);
+            let top = show_warning(context, MARGIN, scene);
+            let corner = places
+                .requests
+                .unwrap_or(status.left_top() - vec2(0.0, 8.0));
+            self.show_requests(context, corner, top, scene, command);
         }
         match self.show_result(context, scene) {
             Decision::None => Decision::Edited(Change::between(&before, level)),
@@ -158,10 +172,12 @@ impl BattleUi {
         }
     }
 
-    /// Everything that the ships want permission for.
+    /// Everything that the ships want permission for. Grows up from its lower left
+    /// corner, at most to the top.
     fn show_requests(
         &mut self,
         context: &egui::Context,
+        corner: Pos2,
         top: f32,
         scene: &mut Scene,
         command: &mut Command,
@@ -182,10 +198,11 @@ impl BattleUi {
             let urgency = |r: &Request| r.time_left.unwrap_or(f32::MAX);
             urgency(a).total_cmp(&urgency(b))
         });
-        // The title and the messages at the bottom need some room too.
-        let height = (context.content_rect().height() - top - 120.0).max(150.0);
-        let panel = egui::Area::new(egui::Id::unique("requests"))
-            .anchor(Align2::CENTER_TOP, [0.0, top])
+        // The title and the frame need some room too.
+        let height = (corner.y - top - 72.0).max(150.0);
+        let panel = egui::Area::new(Id::unique(REQUESTS))
+            .fixed_pos(corner)
+            .pivot(Align2::LEFT_BOTTOM)
             .show(context, |ui| {
                 theme::frame().show(ui, |ui| {
                     ui.set_width(REQUEST_WIDTH);
@@ -385,10 +402,74 @@ impl BattleUi {
     }
 }
 
-/// Time and goals at the top. Returns where it ends.
-fn status_bar(context: &egui::Context, scene: &mut Scene) -> f32 {
-    let area = egui::Area::new(egui::Id::unique("battle status"))
-        .anchor(Align2::CENTER_TOP, [0.0, 8.0])
+/// The lower left corners of what is at the bottom, between the map and the
+/// orders, so that the middle of the window stays free.
+struct Places {
+    /// The time and the goals.
+    status: Pos2,
+    /// Next to the map. Nothing if the window is too narrow for that: then they
+    /// go on top of the time.
+    requests: Option<Pos2>,
+}
+
+impl Places {
+    /// `map_end` is the right edge of the map.
+    fn new(screen: Rect, map_end: f32) -> Self {
+        let bottom = screen.bottom() - MARGIN;
+        let first = map_end + MARGIN;
+        let last = screen.right() - MARGIN - (PANEL_WIDTH + 20.0) - MARGIN - BLOCK;
+        let middle = screen.center().x - BLOCK * 0.5;
+        // The time doesn't move when a request comes in.
+        let second = first + BLOCK + MARGIN;
+        if second <= last {
+            Self {
+                status: pos2(middle.clamp(second, last), bottom),
+                requests: Some(pos2(first, bottom)),
+            }
+        } else {
+            Self {
+                status: pos2(middle.min(last).max(first), bottom),
+                requests: None,
+            }
+        }
+    }
+}
+
+/// The part of the window where messages can go: above the time, and next to or
+/// above the requests.
+pub fn room_for_messages(context: &egui::Context) -> Rect {
+    let rect = |name: &str| {
+        let id = Id::unique(name);
+        context.memory(|memory| {
+            let layer = LayerId::new(Order::Middle, id);
+            let is_visible = memory.areas().visible_last_frame(&layer);
+            memory.area_rect(id).filter(|_| is_visible)
+        })
+    };
+    let mut room = context.content_rect().shrink(MARGIN);
+    let Some(status) = rect(STATUS) else {
+        return room;
+    };
+    room.max.y = status.top() - 8.0;
+    // The same distance on both sides of the time.
+    let mut left = room.left();
+    if let Some(requests) = rect(REQUESTS) {
+        if requests.right() <= status.left() {
+            left = requests.right() + 8.0;
+        } else {
+            room.max.y = requests.top() - 8.0;
+        }
+    }
+    let middle = status.center().x;
+    let half = (middle - left).min(room.right() - middle);
+    Rect::from_x_y_ranges(middle - half..=middle + half, room.y_range())
+}
+
+/// Time and goals at the bottom. Returns what they cover.
+fn status_bar(context: &egui::Context, corner: Pos2, scene: &mut Scene) -> Rect {
+    let area = egui::Area::new(Id::unique(STATUS))
+        .fixed_pos(corner)
+        .pivot(Align2::LEFT_BOTTOM)
         .show(context, |ui| {
             theme::frame().show(ui, |ui| {
                 ui.set_width(REQUEST_WIDTH);
@@ -425,7 +506,7 @@ fn status_bar(context: &egui::Context, scene: &mut Scene) -> f32 {
             });
         });
     theme::brackets(context, &area.response, theme::EDGE);
-    area.response.rect.bottom()
+    area.response.rect
 }
 
 fn show_goals(ui: &mut Ui, scenario: &Scenario) {
@@ -612,7 +693,7 @@ fn doubt(contact: &Contact, scene: &Scene) -> Option<String> {
 }
 
 /// The alarm: what is coming, from where, and whether to prepare an intercept.
-/// Returns where it ends.
+/// Returns where the free space below it begins.
 fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
     let battle = &scene.battle;
     let (mut missiles, mut torpedoes) = (Vec::new(), Vec::new());
@@ -626,7 +707,7 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
         }
     }
     if missiles.is_empty() && torpedoes.is_empty() {
-        return top - 8.0;
+        return top;
     }
     let own: Vec<(&str, Vec2)> = (scene.fleet.groups.iter())
         .filter(|group| group.side == Side::Ally)
@@ -733,7 +814,7 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
             _ => scene.battle.fire.prepare(group),
         }
     }
-    area.response.rect.bottom()
+    area.response.rect.bottom() + 8.0
 }
 
 /// What the player wants one group to do about the missiles, if it was decided
@@ -803,4 +884,30 @@ fn clock(seconds: f32) -> String {
     let seconds = seconds as u32;
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
     format!("{hours}:{minutes:02}:{:02}", seconds % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panels_at_the_bottom_dont_cover_each_other() {
+        let map_end = 332.0;
+        for width in [1280.0, 1366.0, 1536.0, 1600.0, 1920.0, 2560.0] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 900.0));
+            let places = Places::new(screen, map_end);
+            let orders = width - MARGIN - PANEL_WIDTH - 20.0;
+            assert!(places.status.x > map_end, "{width}");
+            assert!(places.status.x + BLOCK < orders, "{width}");
+            if let Some(requests) = places.requests {
+                assert!(requests.x > map_end, "{width}");
+                assert!(requests.x + BLOCK < places.status.x, "{width}");
+            }
+            assert_eq!(places.requests.is_some(), width >= 1536.0, "{width}");
+        }
+        // Wide windows have the time in the middle.
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let status = Places::new(screen, map_end).status;
+        assert_eq!(status.x + BLOCK * 0.5, screen.center().x);
+    }
 }
