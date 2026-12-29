@@ -136,19 +136,22 @@ impl Camera {
         self.position += direction.normalize_or_zero() * speed * seconds;
     }
 
-    /// World space to clip space.
+    /// World space to clip space. Good enough to work out what is in view. What is
+    /// drawn needs `offset_to_clip`.
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        self.projection(aspect) * self.view_from(self.position)
+        self.offset_to_clip(aspect) * Mat4::from_translation(-self.position)
     }
 
-    /// Clip space to world space relative to the camera's position. Leaving the
-    /// position out keeps this precise far away from the origin.
+    /// Space relative to the camera's position to clip space. World coordinates
+    /// have too few digits far away from the origin: with them in the matrix,
+    /// things would jump about by several pixels.
+    pub fn offset_to_clip(&self, aspect: f32) -> Mat4 {
+        self.projection(aspect) * look_at_mat4(Vec3::ZERO, self.forward(), Vec3::Y)
+    }
+
+    /// The opposite of `offset_to_clip`.
     pub fn clip_to_offset(&self, aspect: f32) -> Mat4 {
-        (self.projection(aspect) * self.view_from(Vec3::ZERO)).inverse()
-    }
-
-    fn view_from(&self, position: Vec3) -> Mat4 {
-        look_at_mat4(position, position + self.forward(), Vec3::Y)
+        self.offset_to_clip(aspect).inverse()
     }
 
     /// Depth is 1 up close and falls to 0 at infinity. Floating point numbers
@@ -171,6 +174,46 @@ impl Camera {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pixels between where a point near the camera is drawn and where it
+    /// belongs, at most, while the camera glides along with it.
+    fn worst_error(center: Vec2) -> f64 {
+        const HEIGHT: f64 = 1080.0;
+        let mut camera = Camera::new();
+        let mut worst = 0.0f64;
+        for step in 0..400 {
+            let t = step as f32 / 144.0;
+            camera.position = Vec3::new(center.x + t * 0.3, 9.0, center.y - t * 10.0);
+            camera.yaw = 0.7 + t * 0.01;
+            camera.pitch = 0.05;
+            let forward = camera.forward();
+            let point = camera.position + forward * 60.0 + Vec3::new(8.0, 6.0, 5.0);
+            // As `to_clip` does it in common.wgsl.
+            let offset = point - camera.position;
+            let drawn = camera.offset_to_clip(1.6).project_point3(offset);
+            let drawn = drawn.truncate().as_dvec2();
+
+            // The same with twice the digits.
+            let (sin, cos) = (camera.yaw as f64).sin_cos();
+            let (up, along) = (camera.pitch as f64).sin_cos();
+            let forward = glam::DVec3::new(sin * along, up, -cos * along);
+            let right = forward.cross(glam::DVec3::Y).normalize();
+            let offset = point.as_dvec3() - camera.position.as_dvec3();
+            let scale = 1.0 / ((FOV as f64) * 0.5).tan() / offset.dot(forward);
+            let x = offset.dot(right) * scale / 1.6;
+            let y = offset.dot(right.cross(forward)) * scale;
+            let error = (drawn - glam::DVec2::new(x, y)) * glam::DVec2::new(1.6, 1.0);
+            worst = worst.max(error.length() * HEIGHT * 0.5);
+        }
+        worst
+    }
+
+    #[test]
+    fn things_dont_jump_about_far_from_the_middle_of_the_world() {
+        let near = worst_error(Vec2::new(100.0, 100.0));
+        let far = worst_error(Vec2::new(-49_000.0, 49_000.0));
+        assert!(near < 0.1 && far < 0.1, "{near} and {far} pixels");
+    }
 
     #[test]
     fn visiting_puts_the_target_in_the_middle() {

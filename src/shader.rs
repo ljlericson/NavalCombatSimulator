@@ -17,11 +17,11 @@ macro_rules! shader_source {
 }
 pub(crate) use shader_source;
 
-/// Must match `Frame` in common.wgsl, including the padding.
+/// Must match `Frame` in common.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct FrameUniform {
-    pub view_proj: [[f32; 4]; 4],
+    pub offset_to_clip: [[f32; 4]; 4],
     pub clip_to_offset: [[f32; 4]; 4],
     pub camera_position: [f32; 3],
     pub time: f32,
@@ -36,7 +36,7 @@ pub struct FrameUniform {
     pub haze_distance: f32,
     pub tree_distance: f32,
     pub cloud_steps: f32,
-    pub padding: [f32; 2],
+    pub screen_size: [f32; 2],
 }
 
 // WGSL rounds the size of `Frame` up to a multiple of 16.

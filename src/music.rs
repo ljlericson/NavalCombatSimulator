@@ -1,29 +1,34 @@
-//! Background music that follows the battle. A track is one long recording with
-//! a calm, a tense and a hectic part. The file next to it says at which second
-//! each of them starts:
+//! Background music. Every recording in `assets/audio` has a file of the same name
+//! next to it that says what it is for, and the game picks any that fits:
 //!
-//! `{ "low": 0, "medium": 502, "high": 1046 }`
+//! `{ "class": "battle", "low": 0, "medium": 502, "high": 1046 }`
+//!
+//! Music for battles follows them: it has a calm, a tense and a hectic part, which
+//! start at these seconds. Without `medium` or `high` the calmer part goes on.
 //!
 //! Each part repeats for as long as it is needed. Jumping around in a recording
 //! takes too long for the sound device to wait, so a thread stays a little ahead.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
 use maudio::audio::sample_rate::SampleRate;
 use maudio::data_source::sources::decoder::{Decoder, DecoderBuilder, DecoderOps, Fs};
 use serde::Deserialize;
 
+use crate::combat::random::Random;
 use crate::combat::weapons::Role;
 use crate::data::{Side, read_json};
 use crate::scene::Scene;
 
 /// Samples per second, in each of two channels that take turns.
 pub const RATE: u32 = 48_000;
-const TRACK: &str = "assets/audio/background1";
+const AUDIO_DIR: &str = "assets/audio";
+const EXTENSIONS: [&str; 2] = ["mp3", "wav"];
 /// Samples in one piece: 43 milliseconds.
 const PIECE: usize = 4096;
 /// Pieces that are worked out ahead. Has to last while a part starts again.
@@ -33,6 +38,8 @@ const OVERLAP: u64 = 4;
 /// Seconds to go to a livelier part, and back to a calmer one.
 const RISE: f32 = 2.5;
 const FALL: f32 = 6.0;
+/// Seconds until a track is silent before one of another class begins.
+const LEAVE: f32 = 1.5;
 /// Contacts that haven't been seen for this many seconds don't worry anybody.
 const FRESH: f32 = 120.0;
 
@@ -72,18 +79,50 @@ impl Intensity {
     }
 }
 
-/// Where each part of a track starts, in seconds.
+/// When a track may be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicType {
+    /// On the home screen.
+    Menu,
+    /// In the game itself.
+    Battle,
+}
+
+/// What the file next to a recording says about it.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Parts {
+struct Track {
+    class: MusicType,
+    /// Where each part starts, in seconds.
+    #[serde(default)]
     low: f64,
-    medium: f64,
-    high: f64,
+    medium: Option<f64>,
+    high: Option<f64>,
+}
+
+impl Track {
+    fn load(file: &Path) -> anyhow::Result<Self> {
+        let track: Self = read_json(file)?;
+        let starts: Vec<f64> = track.starts().into_iter().flatten().collect();
+        ensure!(
+            starts[0] >= 0.0 && starts.windows(2).all(|pair| pair[0] < pair[1]),
+            "{}: low, medium and high have to follow each other",
+            file.display()
+        );
+        Ok(track)
+    }
+
+    fn starts(&self) -> [Option<f64>; 3] {
+        [Some(self.low), self.medium, self.high]
+    }
 }
 
 /// Plays until it is dropped.
 pub struct Music {
     intensity: Arc<AtomicU8>,
+    requests: Sender<MusicType>,
+    playing: MusicType,
 }
 
 /// The end of the line that the sound device listens to.
@@ -96,38 +135,139 @@ pub struct Stream {
 }
 
 impl Music {
-    pub fn start() -> (Self, Stream) {
+    pub fn start(mt: MusicType) -> (Self, Stream) {
+        Self::start_from(PathBuf::from(AUDIO_DIR), mt)
+    }
+
+    fn start_from(dir: PathBuf, mt: MusicType) -> (Self, Stream) {
         let intensity = Arc::new(AtomicU8::new(Intensity::Low as u8));
         let (sender, pieces) = sync_channel(AHEAD);
         let (empty, returned) = sync_channel(AHEAD + 2);
-        let wanted = intensity.clone();
-        std::thread::spawn(move || {
-            let mut player = match Player::open(Path::new(TRACK)) {
-                Ok(player) => player,
-                Err(e) => return eprintln!("warning: there will be no music: {e:#}"),
-            };
-            loop {
-                let mut piece: Vec<f32> = returned.try_recv().unwrap_or_default();
-                piece.resize(PIECE, 0.0);
-                player.fill(&mut piece, wanted.load(Ordering::Relaxed) as usize);
-                // Waits until there is room. Fails when the device is gone.
-                if sender.send(piece).is_err() {
-                    return;
-                }
-            }
-        });
+        let (requests, requested) = channel();
+        let worker = Worker {
+            dir,
+            requested,
+            intensity: intensity.clone(),
+            pieces: sender,
+            returned,
+        };
+        std::thread::spawn(move || worker.run(mt));
         let stream = Stream {
             pieces,
             empty,
             piece: Vec::new(),
             at: 0,
         };
-        (Self { intensity }, stream)
+        let music = Self {
+            intensity,
+            requests,
+            playing: mt,
+        };
+        (music, stream)
     }
 
     pub fn follow(&self, intensity: Intensity) {
         self.intensity.store(intensity as u8, Ordering::Relaxed);
     }
+
+    /// Fade over to another class of music, if it isn't playing already.
+    pub fn switch_to(&mut self, mt: MusicType) {
+        if self.playing != mt {
+            self.playing = mt;
+            // Fails only if the thread is gone, and the music with it.
+            let _ = self.requests.send(mt);
+        }
+    }
+}
+
+/// Works out the music on its own thread.
+struct Worker {
+    dir: PathBuf,
+    requested: Receiver<MusicType>,
+    intensity: Arc<AtomicU8>,
+    pieces: SyncSender<Vec<f32>>,
+    returned: Receiver<Vec<f32>>,
+}
+
+impl Worker {
+    /// Until the device or the game is gone.
+    fn run(self, mut class: MusicType) {
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        let mut random = Random::new(time.map_or(1, |time| time.subsec_nanos()));
+        let mut last = None;
+        loop {
+            let Some((file, mut player)) = pick(&self.dir, class, last.as_deref(), &mut random)
+            else {
+                eprintln!(
+                    "warning: there is no {class:?} music in {}",
+                    self.dir.display()
+                );
+                // Silence, until something else is needed.
+                let Ok(next) = self.requested.recv() else {
+                    return;
+                };
+                class = next;
+                continue;
+            };
+            last = Some(file);
+            let mut next = None;
+            while next.is_none() || !player.is_silent() {
+                next = self.requested.try_iter().last().or(next);
+                let part = self.intensity.load(Ordering::Relaxed) as usize;
+                let mut piece = self.returned.try_recv().unwrap_or_default();
+                piece.resize(PIECE, 0.0);
+                player.fill(&mut piece, next.is_none().then_some(part));
+                // Waits until there is room. Fails when the device is gone.
+                if self.pieces.send(piece).is_err() {
+                    return;
+                }
+            }
+            class = next.unwrap_or(class);
+        }
+    }
+}
+
+/// Every recording in the folder that can be used, and what it is for. The
+/// others are reported.
+fn tracks(dir: &Path) -> Vec<(PathBuf, Track)> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut tracks = Vec::new();
+    for file in files.map(|entry| entry.path()) {
+        let extension = file.extension().and_then(|extension| extension.to_str());
+        if !extension.is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str())) {
+            continue;
+        }
+        match Track::load(&file.with_extension("json")) {
+            Ok(track) => tracks.push((file, track)),
+            Err(e) => eprintln!("warning: {} won't be played: {e:#}", file.display()),
+        }
+    }
+    tracks
+}
+
+/// Any track of this class, but not the `last` one again if there are others.
+fn pick(
+    dir: &Path,
+    class: MusicType,
+    last: Option<&Path>,
+    random: &mut Random,
+) -> Option<(PathBuf, Player)> {
+    let mut tracks = tracks(dir);
+    tracks.retain(|(_, track)| track.class == class);
+    while !tracks.is_empty() {
+        let is_new = |(file, _): &(PathBuf, Track)| Some(file.as_path()) != last;
+        let new: Vec<usize> = (0..tracks.len()).filter(|&i| is_new(&tracks[i])).collect();
+        let index = match new.len() {
+            0 => 0,
+            count => new[((random.next() * count as f32) as usize).min(count - 1)],
+        };
+        let (file, track) = tracks.swap_remove(index);
+        match Player::open(&file, &track) {
+            Ok(player) => return Some((file, player)),
+            Err(e) => eprintln!("warning: {e:#}"),
+        }
+    }
+    None
 }
 
 impl Stream {
@@ -150,57 +290,61 @@ impl Stream {
 
 /// Mixes the parts, from calm to hectic.
 struct Player {
-    parts: [Part; 3],
+    parts: Vec<Part>,
+    /// The part for each intensity.
+    part_for: [usize; 3],
     /// How far each part has been faded in, 0 to 1.
-    levels: [f32; 3],
+    levels: Vec<f32>,
     scratch: Vec<f32>,
 }
 
 impl Player {
-    /// `track` is the name without an extension.
-    fn open(track: &Path) -> anyhow::Result<Self> {
-        let Parts { low, medium, high } = read_json(&track.with_extension("json"))?;
-        let file = track.with_extension("mp3");
-        ensure!(
-            0.0 <= low && low < medium && medium < high,
-            "{}: low, medium and high have to follow each other",
-            track.with_extension("json").display()
-        );
-        Self::with_parts(&file, [low, medium, high])
+    fn open(file: &Path, track: &Track) -> anyhow::Result<Self> {
+        Self::with_parts(file, track.starts())
             .with_context(|| format!("failed to play {}", file.display()))
     }
 
-    fn with_parts(file: &Path, starts: [f64; 3]) -> anyhow::Result<Self> {
-        let [low, medium, high] = starts.map(|seconds| (seconds * f64::from(RATE)) as u64);
+    /// The first one has to be there. Others that aren't are left out.
+    fn with_parts(file: &Path, starts: [Option<f64>; 3]) -> anyhow::Result<Self> {
+        let mut frames: Vec<u64> = Vec::new();
+        let part_for = starts.map(|start| {
+            frames.extend(start.map(|seconds| (seconds * f64::from(RATE)) as u64));
+            frames.len().saturating_sub(1)
+        });
+        let parts = (0..frames.len()).map(|i| Part::open(file, frames[i], frames.get(i + 1)));
         Ok(Self {
-            parts: [
-                Part::open(file, low, Some(medium))?,
-                Part::open(file, medium, Some(high))?,
-                Part::open(file, high, None)?,
-            ],
-            levels: [0.0; 3],
+            parts: parts.collect::<anyhow::Result<_>>()?,
+            part_for,
+            levels: vec![0.0; frames.len()],
             scratch: Vec::new(),
         })
     }
 
-    /// Play the next piece, on the way to the part that is wanted.
-    fn fill(&mut self, out: &mut [f32], wanted: usize) {
+    fn is_silent(&self) -> bool {
+        self.levels.iter().all(|level| *level == 0.0)
+    }
+
+    /// Play the next piece, on the way to the part for this intensity, or to
+    /// silence.
+    fn fill(&mut self, out: &mut [f32], intensity: Option<usize>) {
         out.fill(0.0);
         self.scratch.resize(out.len(), 0.0);
-        let loudest = (0..3).rev().find(|&i| self.levels[i] > 0.0);
-        let seconds = if loudest.is_some_and(|now| now > wanted) {
-            FALL
-        } else {
-            RISE
+        let wanted = intensity.map(|intensity| self.part_for[intensity]);
+        let loudest = self.levels.iter().rposition(|level| *level > 0.0);
+        let seconds = match wanted {
+            None => LEAVE,
+            Some(wanted) if loudest.is_some_and(|now| now > wanted) => FALL,
+            Some(_) => RISE,
         };
         let step = 1.0 / (seconds * RATE as f32);
         for (index, part) in self.parts.iter_mut().enumerate() {
             let level = &mut self.levels[index];
-            if index != wanted && *level == 0.0 {
+            let is_wanted = wanted == Some(index);
+            if !is_wanted && *level == 0.0 {
                 continue; // goes on from here when it is needed again
             }
             part.read(&mut self.scratch);
-            let step = if index == wanted { step } else { -step };
+            let step = if is_wanted { step } else { -step };
             for (out, sample) in out.chunks_exact_mut(2).zip(self.scratch.chunks_exact(2)) {
                 *level = (*level + step).clamp(0.0, 1.0);
                 let volume = equal_power(*level);
@@ -229,13 +373,13 @@ struct Part {
 
 impl Part {
     /// Up to `end`, or up to the end of the file.
-    fn open(file: &Path, start: u64, end: Option<u64>) -> anyhow::Result<Self> {
+    fn open(file: &Path, start: u64, end: Option<&u64>) -> anyhow::Result<Self> {
         let mut decoder = DecoderBuilder::new_f32()
             .channels(2)
             .sample_rate(SampleRate::Sr48000)
             .from_file(file)?;
         let length = decoder.length_pcm()?;
-        let end = end.unwrap_or(length).min(length);
+        let end = end.map_or(length, |end| length.min(*end));
         let overlap = OVERLAP * u64::from(RATE);
         ensure!(
             start + overlap * 2 <= end,
@@ -330,10 +474,11 @@ mod tests {
     #[test]
     fn parts_repeat_and_blend_into_each_other() {
         let file = recording("music", &[0.1, 0.2, 0.4]);
-        let mut player = Player::with_parts(&file, [0.0, 10.0, 20.0]).unwrap();
+        let mut player = Player::with_parts(&file, [0.0, 10.0, 20.0].map(Some)).unwrap();
         let mut play = |seconds: usize, wanted: usize| {
             let mut out = vec![0.0; seconds * RATE as usize * 2];
-            out.chunks_mut(PIECE).for_each(|p| player.fill(p, wanted));
+            out.chunks_mut(PIECE)
+                .for_each(|p| player.fill(p, Some(wanted)));
             out
         };
         let range = |out: &[f32]| {
@@ -358,7 +503,15 @@ mod tests {
         assert!(calm[second] > 0.3, "calms down slowly");
         assert!(range(&calm[7 * second..]).1 < 0.145);
 
-        assert!(Player::with_parts(&file, [0.0, 3.0, 20.0]).is_err());
+        assert!(Player::with_parts(&file, [0.0, 3.0, 20.0].map(Some)).is_err());
+
+        // Without a hectic part, the tense one goes on.
+        let mut player = Player::with_parts(&file, [Some(0.0), Some(10.0), None]).unwrap();
+        let mut out = vec![0.0; 4 * second];
+        player.fill(&mut out, Some(2));
+        assert!((out[4 * second - 1] - 0.2).abs() < 0.01);
+        player.fill(&mut out[..2 * second], None);
+        assert!(player.is_silent() && out[2 * second - 1] == 0.0);
         std::fs::remove_file(file).unwrap();
     }
 
@@ -437,17 +590,100 @@ mod tests {
         assert_eq!(run(&mut scene, 1), Intensity::High);
     }
 
-    #[test]
-    fn the_track_can_be_played() {
-        // It isn't part of the repository, so it may be missing.
-        if !Path::new(TRACK).with_extension("mp3").exists() {
-            return;
+    /// A folder with a recording for each loudness, and what is said about it.
+    fn folder(name: &str, tracks: &[(&str, f32, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (track, level, about) in tracks {
+            let file = recording(&format!("{name}-{track}"), &[*level]);
+            std::fs::copy(&file, dir.join(format!("{track}.wav"))).unwrap();
+            std::fs::remove_file(file).unwrap();
+            if !about.is_empty() {
+                std::fs::write(dir.join(format!("{track}.json")), about).unwrap();
+            }
         }
-        let mut player = Player::open(Path::new(TRACK)).unwrap();
-        for part in 0..3 {
-            let mut out = vec![0.0; RATE as usize * 6];
-            player.fill(&mut out, part);
-            assert!(out.iter().any(|s| s.abs() > 0.05), "part {part} is silent");
+        dir
+    }
+
+    #[test]
+    fn tracks_are_picked_by_their_class() {
+        let menu = r#"{ "class": "menu" }"#;
+        let battle = r#"{ "class": "battle", "low": 1 }"#;
+        let tracks = [
+            ("menu1", 0.1, menu),
+            ("menu2", 0.1, menu),
+            ("menu3", 0.1, menu),
+            ("battle1", 0.1, battle),
+            ("too_short", 0.1, r#"{ "class": "battle", "low": 8 }"#),
+            ("nonsense", 0.1, r#"{ "class": "lunch" }"#),
+            ("no_class", 0.1, r#"{ "low": 0 }"#),
+            ("nothing", 0.1, ""),
+        ];
+        let dir = folder("classes", &tracks);
+        let mut random = Random::new(3);
+        let mut last: Option<PathBuf> = None;
+        let mut heard = std::collections::BTreeSet::new();
+        for _ in 0..40 {
+            let (file, _) = pick(&dir, MusicType::Menu, last.as_deref(), &mut random).unwrap();
+            assert_ne!(Some(&file), last.as_ref(), "twice in a row");
+            heard.insert(file.file_stem().unwrap().to_owned());
+            last = Some(file);
+        }
+        assert!(heard.iter().eq(["menu1", "menu2", "menu3"]), "{heard:?}");
+        // The only one that works, again and again.
+        let only = dir.join("battle1.wav");
+        for _ in 0..10 {
+            let picked = pick(&dir, MusicType::Battle, Some(&only), &mut random);
+            assert_eq!(picked.unwrap().0, only);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        let gone = Path::new("no/such/folder");
+        assert!(pick(gone, MusicType::Menu, None, &mut random).is_none());
+    }
+
+    #[test]
+    fn it_fades_from_the_menu_to_the_battle() {
+        let battle = r#"{ "class": "battle" }"#;
+        let dir = folder("switching", &[("fight", 0.4, battle)]);
+        // There is nothing for the menu, which must not be the end of it.
+        let (mut music, mut stream) = Music::start_from(dir.clone(), MusicType::Menu);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(stream.next(), [0.0; 2]);
+
+        // Listens faster than a sound device would. The loudest of each moment.
+        let mut listen = || {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let samples = (0..PIECE * 4).map(|_| stream.next()[0]);
+            samples.fold(0.0, f32::max)
+        };
+        for _ in 0..2 {
+            music.switch_to(MusicType::Battle);
+            assert!(
+                (0..1000).any(|_| listen() > 0.39),
+                "no music for the battle"
+            );
+            music.switch_to(MusicType::Menu);
+            let mut quiet = 0;
+            let is_over = (0..1000).any(|_| {
+                quiet = if listen() == 0.0 { quiet + 1 } else { 0 };
+                quiet == 40
+            });
+            assert!(is_over, "the battle goes on in the menu");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn our_tracks_can_be_played() {
+        // They aren't part of the repository, so there may be none.
+        for (file, track) in tracks(Path::new(AUDIO_DIR)) {
+            let mut player = Player::open(&file, &track).unwrap();
+            for part in 0..3 {
+                let mut out = vec![0.0; RATE as usize * 6];
+                player.fill(&mut out, Some(part));
+                let is_heard = out.iter().any(|s| s.abs() > 0.05);
+                assert!(is_heard, "{}: part {part} is silent", file.display());
+            }
         }
     }
 }

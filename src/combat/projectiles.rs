@@ -187,6 +187,13 @@ impl Projectile {
         matches!(self.munition.role, Role::AntiShip | Role::Torpedo)
     }
 
+    /// Fly as fast and as low as long after the launch.
+    pub fn skip_launch(&mut self) {
+        self.age = BOOSTER.max(INTERCEPTOR_BOOSTER) + 1.0;
+        self.velocity = self.velocity.normalize_or(Vec3::X) * self.munition.speed;
+        self.position.y = self.munition.altitude;
+    }
+
     pub fn flat(&self) -> Vec2 {
         Vec2::new(self.position.x, self.position.z)
     }

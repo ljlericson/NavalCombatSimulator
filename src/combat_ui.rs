@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use egui::{Align2, Color32, ComboBox, DragValue, RichText, Stroke, Ui};
+use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Stroke, Ui};
 use glam::Vec2;
 
 use crate::combat::fire_control::{Alert, Answer, Plan, Purpose, Request};
@@ -19,6 +19,7 @@ use crate::planning_ui::{Planning, Start};
 use crate::radar_ui::RadarScope;
 use crate::scene::Scene;
 use crate::ship::Ship;
+use crate::theme;
 use crate::world_ui::{
     ENEMY_COLOR, HARMLESS_COLOR, MERCHANT_COLOR, OWN_COLOR, SELECTED_COLOR, UNKNOWN_COLOR, Viewport,
 };
@@ -89,6 +90,11 @@ impl BattleUi {
 
     pub fn take_planning(&mut self) -> Option<Planning> {
         self.planning.take()
+    }
+
+    /// Is the briefing still open?
+    pub fn is_planning(&self) -> bool {
+        self.planning.is_some()
     }
 
     /// Are the ships still being chosen? The ones in the scene don't count then.
@@ -176,26 +182,29 @@ impl BattleUi {
             let urgency = |r: &Request| r.time_left.unwrap_or(f32::MAX);
             urgency(a).total_cmp(&urgency(b))
         });
-        let height = context.content_rect().height() * 0.6;
-        egui::Window::new("Permission to fire?")
+        // The title and the messages at the bottom need some room too.
+        let height = (context.content_rect().height() - top - 120.0).max(150.0);
+        let panel = egui::Area::new(egui::Id::unique("requests"))
             .anchor(Align2::CENTER_TOP, [0.0, top])
-            .resizable(false)
-            .collapsible(false)
-            .auto_sized()
             .show(context, |ui| {
-                ui.set_width(REQUEST_WIDTH);
-                let scroll = egui::ScrollArea::vertical().max_height(height);
-                scroll.show(ui, |ui| {
-                    for (i, request) in own.iter().enumerate() {
-                        if i > 0 {
-                            ui.separator();
+                theme::frame().show(ui, |ui| {
+                    ui.set_width(REQUEST_WIDTH);
+                    theme::make_room(ui, height);
+                    ui.label(theme::title("Permission to fire?").color(SELECTED_COLOR));
+                    let scroll = egui::ScrollArea::vertical().max_height(height);
+                    scroll.show(ui, |ui| {
+                        for (i, request) in own.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            ui.push_id(request.id, |ui| {
+                                self.show_request(ui, request, scene, command);
+                            });
                         }
-                        ui.push_id(request.id, |ui| {
-                            self.show_request(ui, request, scene, command);
-                        });
-                    }
-                });
+                    });
+                })
             });
+        theme::brackets(context, &panel.response, SELECTED_COLOR);
     }
 
     fn show_request(
@@ -249,12 +258,15 @@ impl BattleUi {
         }
         let before = (id.clone(), count);
         for (i, plan) in request.options.iter().enumerate() {
-            let mut text = describe_plan(plan, threats);
-            if i == 0 {
-                text += "  (recommended)";
-            }
             let chosen = plan.munition.id == id && plan.count == count;
-            if ui.radio(chosen, text).clicked() {
+            let mut option = egui::Button::selectable(chosen, describe_plan(plan, threats))
+                .frame_when_inactive(true)
+                .min_size(egui::vec2(ui.available_width(), 24.0));
+            if i == 0 {
+                let advice = RichText::new("recommended").small().color(theme::GOOD);
+                option = option.right_text(advice);
+            }
+            if ui.add(option).clicked() {
                 (id, count) = (plan.munition.id.clone(), plan.count);
             }
         }
@@ -266,7 +278,7 @@ impl BattleUi {
                 .sum()
         };
         ui.horizontal(|ui| {
-            ui.label("Fire");
+            ui.weak("Or exactly");
             let most = store(&id).max(1);
             count = count.clamp(1, most);
             ui.add(DragValue::new(&mut count).range(1..=most).speed(0.1));
@@ -295,10 +307,8 @@ impl BattleUi {
         }
 
         ui.horizontal(|ui| {
-            let size = [REQUEST_WIDTH * 0.5 - 6.0, 28.0];
-            let approve = egui::Button::new(RichText::new("Approve").strong())
-                .fill(Color32::from_rgb(30, 90, 50));
-            if ui.add_sized(size, approve).clicked()
+            let width = REQUEST_WIDTH * 0.5 - 3.0;
+            if theme::main_button(ui, "Approve", theme::GO, width).clicked()
                 && let Some(plan) = request.options.iter().find(|p| p.munition.id == id)
             {
                 let plan = Plan {
@@ -315,7 +325,7 @@ impl BattleUi {
                 Purpose::Attack { .. } => "Call off the attack",
                 Purpose::Defence { .. } => "Leave these missiles to CIWS",
             };
-            let decline = ui.add_sized(size, egui::Button::new("Decline"));
+            let decline = ui.add_sized([width, 30.0], egui::Button::new("Decline"));
             if decline.on_hover_text(hint).clicked() {
                 scene.battle.fire.refuse(request.id, &mut scene.fleet);
             }
@@ -332,38 +342,45 @@ impl BattleUi {
             Side::Ally => "Victory",
             Side::Enemy | Side::Neutral => "Defeat",
         };
-        egui::Window::new(title)
-            .id(egui::Id::unique("result"))
+        let color = match winner {
+            Side::Ally => theme::GOOD,
+            Side::Enemy | Side::Neutral => ENEMY_COLOR,
+        };
+        let panel = egui::Area::new(egui::Id::unique("result"))
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .resizable(false)
-            .collapsible(false)
             .show(context, |ui| {
-                let scenario = &scene.battle.scenario;
-                let decisive = scenario.battle.goals.iter().zip(&scenario.progress);
-                let decisive = decisive
-                    .filter(|(goal, progress)| goal.side == winner && **progress >= 0.999)
-                    .map(|(goal, _)| goal.describe())
-                    .next();
-                if let Some(goal) = decisive {
-                    ui.strong(goal);
-                }
-                ui.label(format!("Decided after {}", clock(scenario.time)));
-                for (side, name) in [(Side::Ally, "Your"), (Side::Enemy, "Enemy")] {
-                    let losses = scenario.losses(side, &scene.fleet) * 100.0;
-                    ui.label(format!("{name} losses: {losses:.0}%"));
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Keep watching").clicked() {
-                        self.result = None;
+                theme::frame().inner_margin(20).show(ui, |ui| {
+                    ui.set_width(300.0);
+                    let title = RichText::new(title.to_uppercase());
+                    ui.label(title.font(theme::display(34.0)).color(color));
+                    let scenario = &scene.battle.scenario;
+                    let decisive = scenario.battle.goals.iter().zip(&scenario.progress);
+                    let decisive = decisive
+                        .filter(|(goal, progress)| goal.side == winner && **progress >= 0.999)
+                        .map(|(goal, _)| goal.describe())
+                        .next();
+                    if let Some(goal) = decisive {
+                        ui.strong(goal);
                     }
-                    if ui.button("Play again").clicked() {
-                        decision = Decision::Again;
+                    ui.label(format!("Decided after {}", clock(scenario.time)));
+                    for (side, name) in [(Side::Ally, "Your"), (Side::Enemy, "Enemy")] {
+                        let losses = scenario.losses(side, &scene.fleet) * 100.0;
+                        ui.label(format!("{name} losses: {losses:.0}%"));
                     }
-                    if ui.button("Home screen").clicked() {
-                        decision = Decision::Home;
-                    }
-                });
+                    ui.horizontal(|ui| {
+                        if ui.button("Keep watching").clicked() {
+                            self.result = None;
+                        }
+                        if ui.button("Play again").clicked() {
+                            decision = Decision::Again;
+                        }
+                        if ui.button("Home screen").clicked() {
+                            decision = Decision::Home;
+                        }
+                    });
+                })
             });
+        theme::brackets(context, &panel.response, color);
         decision
     }
 }
@@ -373,29 +390,41 @@ fn status_bar(context: &egui::Context, scene: &mut Scene) -> f32 {
     let area = egui::Area::new(egui::Id::unique("battle status"))
         .anchor(Align2::CENTER_TOP, [0.0, 8.0])
         .show(context, |ui| {
-            egui::Frame::window(ui.style()).show(ui, |ui| {
+            theme::frame().show(ui, |ui| {
                 ui.set_width(REQUEST_WIDTH);
                 ui.horizontal(|ui| {
-                    ui.strong(clock(scene.battle.scenario.time));
-                    ui.selectable_value(&mut scene.paused, true, "Pause");
-                    for speed in SPEEDS {
-                        let chosen = !scene.paused && scene.time_scale == speed;
-                        if ui.selectable_label(chosen, format!("{speed}×")).clicked() {
+                    let time = clock(scene.battle.scenario.time);
+                    let time = RichText::new(time).font(theme::display(18.0));
+                    ui.add_sized([74.0, 24.0], egui::Label::new(time.color(Color32::WHITE)));
+                    // 0 stands still.
+                    let speeds = [
+                        (0.0, "Pause", "Space bar"),
+                        (SPEEDS[0], "1×", "Real time"),
+                        (SPEEDS[1], "5×", ""),
+                        (SPEEDS[2], "10×", ""),
+                        (SPEEDS[3], "20×", ""),
+                    ];
+                    let now = if scene.paused { 0.0 } else { scene.time_scale };
+                    match theme::choice(ui, "", Some(now), &speeds) {
+                        Some(0.0) => scene.paused = true,
+                        Some(speed) => {
                             scene.time_scale = speed;
                             scene.paused = false;
                         }
-                    }
-                    if scene.fleet.has_enemies() {
-                        ui.checkbox(&mut scene.pause_on_alert, "Pause on attack")
-                            .on_hover_text(
-                                "Stops the clock when missiles come in. Otherwise it only \
-                                 slows down to normal speed.",
-                            );
+                        None => {}
                     }
                 });
-                show_goals(ui, &scene.battle.scenario);
+                if scene.fleet.has_enemies() {
+                    show_goals(ui, &scene.battle.scenario);
+                    ui.checkbox(&mut scene.pause_on_alert, "Pause when attacked")
+                        .on_hover_text(
+                            "Stops the clock when missiles come in. Otherwise it only slows down \
+                             to normal speed.",
+                        );
+                }
             });
         });
+    theme::brackets(context, &area.response, theme::EDGE);
     area.response.rect.bottom()
 }
 
@@ -413,12 +442,15 @@ fn show_goals(ui: &mut Ui, scenario: &Scenario) {
             _ if scenario.is_secret(goal) => ("You: Put every raider out of action".into(), 0.0),
             _ => (format!("{who}: {}", goal.describe()), *progress),
         };
-        let text = RichText::new(text).size(12.0).color(Color32::WHITE);
-        let bar = egui::ProgressBar::new(progress)
-            .desired_height(16.0)
-            .fill(color.gamma_multiply(0.45))
-            .text(text);
-        ui.add(bar);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(text).size(13.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let share = RichText::new(format!("{:.0}%", progress * 100.0));
+                ui.label(share.font(theme::display(11.0)).color(color));
+            });
+        });
+        theme::meter(ui, progress, color.gamma_multiply(0.85));
     }
 }
 
@@ -431,8 +463,6 @@ pub fn draw_marks(
     from: Option<Vec2>,
 ) {
     for zone in &scene.battle.scenario.battle.zones {
-        let stroke = Stroke::new(1.5, SELECTED_COLOR.gamma_multiply(0.8));
-        view.circle(painter, zone.position.into(), zone.radius, stroke);
         let place = Vec2::from(zone.position).extend(0.0);
         if let Some(at) = view.to_screen(glam::Vec3::new(place.x, 60.0, place.y)) {
             view.text(painter, at, &zone.name, SELECTED_COLOR);
@@ -448,7 +478,7 @@ pub fn draw_marks(
         while let Some(other) = taken.iter().find(|other| other.intersects(place)) {
             place = place.translate(egui::vec2(0.0, other.top() - place.bottom() - 1.0));
         }
-        painter.rect_filled(place, 3.0, Color32::from_black_alpha(150));
+        painter.rect_filled(place, 2.0, theme::BACK.gamma_multiply(0.75));
         painter.galley(place.min + egui::vec2(2.0, 2.0), galley, color);
         taken.push(place);
     };
@@ -475,11 +505,13 @@ pub fn draw_marks(
             let is_enemy = scene.fleet.side_of(index) == Some(Side::Enemy);
             let color = if is_enemy { ENEMY_COLOR } else { OWN_COLOR };
             painter.circle_stroke(at, 5.0, Stroke::new(1.5, color));
-            name(
-                at,
-                format!("{}, {:.0} m deep", ship.name(), ship.depth),
-                color,
-            );
+            // Below the mark, because the name of the group is above it.
+            let text = format!("{}, {:.0} m deep", ship.name(), ship.depth);
+            let galley = painter.layout_no_wrap(text, egui::FontId::proportional(13.0), color);
+            let corner = at + egui::vec2(-galley.size().x * 0.5, 11.0);
+            let place = egui::Rect::from_min_size(corner, galley.size()).expand(2.0);
+            painter.rect_filled(place, 2.0, theme::BACK.gamma_multiply(0.75));
+            painter.galley(corner, galley, color);
         }
     }
 
@@ -490,10 +522,6 @@ pub fn draw_marks(
         } else {
             contact_color(contact, scene)
         };
-        if contact.error > 300.0 && is_selected {
-            let stroke = Stroke::new(1.0, color.gamma_multiply(0.7));
-            view.circle(painter, contact.position, contact.error, stroke);
-        }
         let Some(at) = view.mark(contact.position) else {
             continue;
         };
@@ -539,7 +567,7 @@ pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
 }
 
 /// What to call it in the world.
-fn kind(contact: &Contact) -> &'static str {
+pub fn kind(contact: &Contact) -> &'static str {
     match contact.class {
         Some(ShipClass::Supply) => "Supply ship",
         Some(ShipClass::Warship) => "Warship",
@@ -662,12 +690,12 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
     let area = egui::Area::new(egui::Id::unique("missile warning"))
         .anchor(Align2::CENTER_TOP, [0.0, top])
         .show(context, |ui| {
-            let frame = egui::Frame::window(ui.style()).fill(fill);
+            let frame = theme::frame().fill(fill);
             frame.show(ui, |ui| {
                 ui.set_width(REQUEST_WIDTH);
                 ui.visuals_mut().override_text_color = Some(Color32::WHITE);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(title).size(24.0).strong());
+                    ui.label(RichText::new(title).font(theme::display(23.0)));
                     for line in lines {
                         ui.label(line);
                     }
@@ -698,6 +726,7 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
                 }
             });
         });
+    theme::brackets(context, &area.response, Color32::WHITE);
     for (group, answer) in answers {
         match answer {
             Answer::Wait => scene.battle.fire.wait(group),
@@ -723,8 +752,7 @@ fn show_alert(ui: &mut Ui, alert: &Alert, scene: &Scene) -> Option<Answer> {
     }
     let mut answer = None;
     ui.horizontal(|ui| {
-        let size = [REQUEST_WIDTH * 0.5 - 6.0, 28.0];
-        let green = Color32::from_rgb(30, 90, 50);
+        let width = REQUEST_WIDTH * 0.5 - 3.0;
         match alert.answer {
             Answer::Prepare(left) if left > 0.0 => {
                 ui.label("Working out an intercept...");
@@ -733,8 +761,7 @@ fn show_alert(ui: &mut Ui, alert: &Alert, scene: &Scene) -> Option<Answer> {
                 ui.label("Ready, see below");
             }
             Answer::Undecided | Answer::Wait => {
-                let prepare = RichText::new("Prepare intercept").strong();
-                let prepare = ui.add_sized(size, egui::Button::new(prepare).fill(green));
+                let prepare = theme::main_button(ui, "Prepare intercept", theme::GO, width);
                 let hint = "The group works out how to shoot them down, and asks before it fires";
                 if prepare.on_hover_text(hint).clicked() {
                     answer = Some(Answer::Prepare(0.0));
@@ -742,7 +769,7 @@ fn show_alert(ui: &mut Ui, alert: &Alert, scene: &Scene) -> Option<Answer> {
                 if alert.answer == Answer::Wait {
                     ui.label("Waiting. CIWS and decoys are ready.");
                 } else {
-                    let wait = ui.add_sized(size, egui::Button::new("Wait"));
+                    let wait = ui.add_sized([width, 30.0], egui::Button::new("Wait"));
                     let hint = "Saves interceptors: they may miss, or be stopped by CIWS and \
                                 decoys. You can still change your mind.";
                     if wait.on_hover_text(hint).clicked() {

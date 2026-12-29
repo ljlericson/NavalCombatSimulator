@@ -1,5 +1,6 @@
 /target
 /settings.json
 .vscode/
-assets/audio/background1.mp3
-assets/audio/background1.json
+# assets/audio/battle1.mp3
+# assets/audio/battle1.json
+assets/audio/

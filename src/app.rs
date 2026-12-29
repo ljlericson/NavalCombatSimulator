@@ -24,6 +24,8 @@ use crate::environment::Environment;
 use crate::events::GameEvent;
 use crate::gui::{Gui, GuiFrame};
 use crate::home_ui::{Action, HomeUi, PauseMenu, backdrop};
+use crate::intro::Intro;
+use crate::music::MusicType;
 use crate::renderer::Renderer;
 use crate::scene::Scene;
 use crate::sound::Sound;
@@ -40,6 +42,8 @@ struct State {
     battle: BattleUi,
     sound: Sound,
     home: HomeUi,
+    /// While the game opens.
+    intro: Option<Intro>,
     pause: PauseMenu,
     /// The window should close.
     quit: bool,
@@ -62,16 +66,19 @@ impl State {
         for problem in &problems {
             eprintln!("warning: {problem}");
         }
+        let home = HomeUi::new(level_path.is_none());
+        let renderer = Renderer::new(window.clone())?;
         let mut state = Self {
-            renderer: Renderer::new(window.clone())?,
             assets: Assets::new(catalog),
             scene: Scene::new(),
-            gui: Gui::new(&window),
+            gui: Gui::new(&window, renderer.largest_texture()),
+            renderer,
             menu: DevMenu::new(level, file, problems),
             command: Command::new(),
             battle: BattleUi::new(),
-            sound: Sound::new(),
-            home: HomeUi::new(level_path.is_none()),
+            sound: Sound::new(music_for(home.open)),
+            intro: home.open.then(Intro::new),
+            home,
             pause: PauseMenu::default(),
             quit: false,
             looking: false,
@@ -79,7 +86,10 @@ impl State {
             frame_seconds: 0.0,
             window,
         };
-        state.rebuild_scene(Change::Opened);
+        // Otherwise the intro has to be on the screen first.
+        if state.intro.is_none() {
+            state.rebuild_scene(Change::Opened);
+        }
         Ok(state)
     }
 
@@ -207,6 +217,16 @@ impl State {
         self.last_frame = now;
         self.frame_seconds += (elapsed.as_secs_f32() - self.frame_seconds) * 0.05;
 
+        if let Some(intro) = &mut self.intro {
+            intro.update(elapsed);
+            if intro.hides_everything() {
+                self.show_intro(elapsed);
+                return;
+            }
+            if intro.is_over() {
+                self.intro = None;
+            }
+        }
         self.update(elapsed);
         let gui = if self.home.open {
             self.show_home()
@@ -217,9 +237,50 @@ impl State {
 
         // While hidden, wait for the Occluded(false) event instead.
         let selected = self.command.outlined(&self.scene);
-        if self.renderer.render(&self.scene, &selected, gui) {
+        let lines = if self.home.open {
+            Vec::new()
+        } else {
+            self.command.sea_lines(&self.scene)
+        };
+        if self.renderer.render(&self.scene, &selected, &lines, gui) {
             self.window.request_redraw(); // keep animating
         }
+    }
+
+    /// The music starts with the first black picture. Only then the level behind
+    /// the home screen is loaded, which takes a moment.
+    fn show_intro(&mut self, elapsed: Duration) {
+        let Some(intro) = &mut self.intro else {
+            return;
+        };
+        let gui = self.gui.run(&self.window, |context| intro.show(context));
+        let settings = &self.menu.graphics;
+        self.sound
+            .update(elapsed.as_secs_f32(), settings, &self.scene);
+        self.renderer.set_graphics(settings);
+        if self.renderer.render(&self.scene, &[], &[], gui) {
+            self.window.request_redraw();
+        }
+        if !intro.has_begun() {
+            let start = Instant::now();
+            self.rebuild_scene(Change::Opened);
+            if let Some(intro) = &mut self.intro {
+                intro.begin(start.elapsed());
+            }
+            self.dispatch_events();
+            self.last_frame = Instant::now();
+        }
+    }
+
+    /// Returns true if the event only cut the intro short.
+    fn skip_intro(&mut self, event: &WindowEvent) -> bool {
+        let is_press = match event {
+            WindowEvent::KeyboardInput { event, .. } => event.state.is_pressed() && !event.repeat,
+            WindowEvent::MouseInput { state, .. } => state.is_pressed(),
+            _ => false,
+        };
+        let intro = self.intro.as_mut().filter(|intro| intro.hides_everything());
+        intro.filter(|_| is_press).map(Intro::skip).is_some()
     }
 
     fn show_home(&mut self) -> GuiFrame {
@@ -227,6 +288,9 @@ impl State {
         let gui = self.gui.run(&self.window, |context| {
             let chosen = self.home.show(context, &mut self.menu.graphics);
             action = chosen.or(action.take());
+            if let Some(intro) = &mut self.intro {
+                intro.show(context);
+            }
         });
         if let Some(action) = action {
             self.act(action);
@@ -293,8 +357,10 @@ impl State {
             _ if change != Change::None => self.rebuild_scene(change),
             _ => {}
         }
-        if let Some(action) = action {
-            self.act(action);
+        match action {
+            Some(Action::Home) => self.home.come_back(),
+            Some(action) => self.act(action),
+            None => {}
         }
         gui
     }
@@ -320,9 +386,12 @@ impl State {
     fn update(&mut self, elapsed: Duration) {
         self.scene.update(elapsed);
         if self.home.open {
-            self.home.move_camera(elapsed, &mut self.scene);
+            self.home.play_montage(elapsed, &mut self.scene);
         }
         self.dispatch_events();
+        // The level editor is a menu too.
+        let is_menu = self.home.open || self.menu.editing;
+        self.sound.play_music(music_for(is_menu));
         let settings = &self.menu.graphics;
         self.sound
             .update(elapsed.as_secs_f32(), settings, &self.scene);
@@ -333,10 +402,30 @@ impl State {
         if pressed && (for_menu || !self.is_playing()) {
             return;
         }
-        if code == KeyCode::F1 && pressed {
-            self.menu.visible = !self.menu.visible;
+        match code {
+            KeyCode::F1 if pressed => self.menu.visible = !self.menu.visible,
+            KeyCode::KeyM if pressed && self.scene.fleet.has_enemies() => {
+                self.command.map.toggle();
+                self.scene.camera.release_keys();
+            }
+            // The clock doesn't run before the briefing has been read.
+            KeyCode::Space if pressed && !self.battle.is_planning() => {
+                self.scene.paused = !self.scene.paused;
+            }
+            _ => {}
+        }
+        if pressed && self.command.map.is_open {
+            return; // the camera is out of sight
         }
         self.scene.camera.key(code, pressed);
+    }
+}
+
+fn music_for(is_menu: bool) -> MusicType {
+    if is_menu {
+        MusicType::Menu
+    } else {
+        MusicType::Battle
     }
 }
 
@@ -387,6 +476,9 @@ impl ApplicationHandler for App {
         let Some(state) = self.state.as_mut() else {
             return;
         };
+        if state.skip_intro(&event) {
+            return;
+        }
         let for_menu = state.gui.on_event(&state.window, &event);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -408,7 +500,8 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 let wanted = button_state == ElementState::Pressed && !for_menu;
-                state.set_looking(wanted && state.is_playing());
+                let has_view = state.is_playing() && !state.command.map.is_open;
+                state.set_looking(wanted && has_view);
             }
             WindowEvent::Focused(false) => {
                 state.scene.camera.release_keys();

@@ -1,42 +1,38 @@
 //! What surrounds the game: the home screen with its lists of levels, and the
 //! menu that Esc brings up while playing.
 
-use std::path::Path;
 use std::time::Duration;
 
 use egui::{Align, Align2, Color32, Layout, RichText, ScrollArea, Sense, TextureHandle, Ui, vec2};
-use glam::{Vec2, Vec3};
+use image::RgbaImage;
 
-use crate::data::{
-    CameraStart, Catalog, GroupDef, GroupRole, Level, ShipClass, ShipPlacement, Side, level_names,
-    level_path,
-};
+use crate::data::{Catalog, Level, level_names, level_path};
 use crate::dev_menu::WARNING;
-use crate::orders::RadarMode;
+use crate::montage::{self, Montage};
 use crate::scene::Scene;
 use crate::settings::Graphics;
+use crate::theme;
 
 /// Replace this file to give the game another logo.
-const LOGO: &str = "assets/logo.png";
+const LOGO: &str = "assets/logos/naval_combat_simulator.png";
 const MOST_LOGO_PIXELS: u32 = 4096;
 const TITLE: &str = "Naval Combat Simulator";
 
-const NARROW: f32 = 430.0;
-const WIDE: f32 = 640.0;
-const MARGIN: f32 = 28.0;
-const PANEL: Color32 = Color32::from_rgba_premultiplied(5, 10, 16, 205);
-const CARD: Color32 = Color32::from_rgba_premultiplied(22, 32, 44, 225);
-const CARD_HOVERED: Color32 = Color32::from_rgba_premultiplied(32, 58, 86, 235);
-
-/// The ships behind the home screen: metres from the first, starboard and astern.
-const FORMATION: [[f32; 2]; 3] = [[0.0, 0.0], [-270.0, 380.0], [310.0, 520.0]];
-/// The camera swings to and fro on the sunny side of them. Radians: the middle, how
-/// far to each side, and how fast.
-const SWING_MIDDLE: f32 = 0.7;
-const SWING: f32 = 0.7;
-const SWING_SPEED: f32 = 0.03;
-const CAMERA_DISTANCE: f32 = 260.0;
-const TEXT: Color32 = Color32::from_rgb(215, 224, 233);
+/// Points between the edge of the window and what is on it.
+const MARGIN: f32 = 36.0;
+/// The panels with the lists of levels and with the settings.
+const WIDE: f32 = 520.0;
+const NARROW: f32 = 380.0;
+/// The bar at the bottom: the logo on the left, and the buttons.
+const LOGO_WIDTH: f32 = 300.0;
+const BUTTON: egui::Vec2 = vec2(172.0, 50.0);
+/// How high the dark reaches from the bottom of the window.
+const SHADE: f32 = 260.0;
+/// Seconds without any input until the bar gets out of the way, and that it needs
+/// to vanish and to come back.
+const PATIENCE: f64 = 7.0;
+const VANISH: f32 = 1.2;
+const RETURN: f32 = 0.2;
 
 /// What the player wants to do next.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,8 +69,11 @@ pub struct HomeUi {
     /// Chosen, but "Loading" has to be on the screen first.
     chosen: Option<(Action, bool)>,
     problem: Option<String>,
-    /// How far the camera is in its swing. Radians.
-    swing: f32,
+    montage: Montage,
+    /// When the player did something last, by egui's clock.
+    last_input: Option<f64>,
+    /// How visible the bar is, from 0 to 1.
+    bar: f32,
 }
 
 impl HomeUi {
@@ -86,13 +85,24 @@ impl HomeUi {
             logo: None,
             chosen: None,
             problem: None,
-            swing: 0.0,
+            montage: Montage::new(),
+            last_input: None,
+            bar: 1.0,
         }
     }
 
-    /// Come back from a level.
+    /// Leave the game. The screen goes black and says "Loading", and then `show`
+    /// returns `Action::Home`.
+    pub fn come_back(&mut self) {
+        self.enter();
+        self.chosen = Some((Action::Home, false));
+    }
+
+    /// The level behind the home screen is about to be shown.
     pub fn enter(&mut self) {
         self.open = true;
+        self.montage.restart();
+        self.last_input = None;
         self.page = Page::Main;
         self.problem = None;
     }
@@ -117,6 +127,10 @@ impl HomeUi {
     }
 
     pub fn show(&mut self, context: &egui::Context, settings: &mut Graphics) -> Option<Action> {
+        // Between two shots the picture goes black, but the menu stays.
+        let dark = Color32::from_black_alpha((self.montage.darkness() * 255.0) as u8);
+        let behind = context.layer_painter(egui::LayerId::background());
+        behind.rect_filled(context.content_rect(), 0.0, dark);
         if let Some((action, was_shown)) = &mut self.chosen {
             loading(context);
             if *was_shown {
@@ -127,26 +141,12 @@ impl HomeUi {
             *was_shown = true;
             return None;
         }
-        let screen = context.content_rect();
-        let width = match self.page {
-            Page::Main | Page::Settings => NARROW,
-            Page::Play | Page::Edit => WIDE,
+        self.watch_input(context);
+        self.montage.make_room(self.page != Page::Main);
+        let action = match self.page {
+            Page::Main => self.bar(context),
+            _ => self.panel(context, settings),
         };
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("home"))
-            .fixed_pos(screen.min)
-            .show(context, |ui| {
-                ui.visuals_mut().override_text_color = Some(TEXT);
-                let size = vec2(width.min(screen.width()), screen.height());
-                egui::Frame::new()
-                    .fill(PANEL)
-                    .inner_margin(MARGIN)
-                    .show(ui, |ui| {
-                        ui.set_min_size(size - egui::Vec2::splat(MARGIN * 2.0));
-                        ui.set_max_size(size - egui::Vec2::splat(MARGIN * 2.0));
-                        action = self.page(ui, settings);
-                    });
-            });
         match action {
             Some(Action::Quit) => action,
             Some(action) => {
@@ -157,84 +157,136 @@ impl HomeUi {
         }
     }
 
-    fn page(&mut self, ui: &mut Ui, settings: &mut Graphics) -> Option<Action> {
-        if self.page == Page::Main {
-            return self.main_page(ui);
-        }
-        let title = match self.page {
-            Page::Play => "Play",
-            Page::Edit => "Level editor",
-            _ => "Settings",
-        };
-        ui.horizontal(|ui| {
-            if ui.button(RichText::new("Back").size(16.0)).clicked() {
-                self.back();
-            }
-            ui.label(RichText::new(title).size(26.0).strong());
+    /// Nobody wants to look past a menu that they aren't using.
+    fn watch_input(&mut self, context: &egui::Context) {
+        let (now, dt, is_active) = context.input(|input| {
+            let is_active = !input.events.is_empty() || input.pointer.any_down();
+            (input.time, input.unstable_dt.min(0.1), is_active)
         });
-        ui.add_space(12.0);
-        self.show_problem(ui);
-        match self.page {
-            Page::Play => self.level_list(ui, false),
-            Page::Edit => {
-                if big_button(ui, "New level").clicked() {
-                    return Some(Action::Edit(None));
-                }
-                ui.add_space(12.0);
-                self.level_list(ui, true)
-            }
-            _ => {
-                let card = egui::Frame::new().fill(CARD).corner_radius(6);
-                card.inner_margin(16).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 10.0;
-                    ui.spacing_mut().slider_width = 170.0;
-                    settings.show(ui);
+        let last = self.last_input.get_or_insert(now);
+        if is_active || self.page != Page::Main {
+            *last = now;
+        }
+        let step = match now - *last > PATIENCE {
+            true => -dt / VANISH,
+            false => dt / RETURN,
+        };
+        self.bar = (self.bar + step).clamp(0.0, 1.0);
+        if self.bar == 0.0 {
+            context.set_cursor_icon(egui::CursorIcon::None);
+        }
+    }
+
+    /// The first page: only a bar at the bottom, so that the show behind it can be
+    /// seen. The logo stays when the rest vanishes.
+    fn bar(&mut self, context: &egui::Context) -> Option<Action> {
+        let screen = context.content_rect();
+        shade(context, screen, 0.35 + 0.65 * self.bar);
+        let logo = self.logo(context);
+        let mut action = None;
+        egui::Area::new(egui::Id::unique("home bar"))
+            .anchor(Align2::LEFT_BOTTOM, vec2(MARGIN, -MARGIN))
+            .show(context, |ui| {
+                ui.set_width(screen.width() - MARGIN * 2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let width = LOGO_WIDTH.min(screen.width() * 0.3);
+                    match logo {
+                        Some(logo) => {
+                            let size = logo.resolution_vec2();
+                            ui.image((logo.id(), vec2(width, width * size.y / size.x)));
+                        }
+                        None => {
+                            ui.label(RichText::new(TITLE).font(theme::display(26.0)));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                        ui.multiply_opacity(self.bar);
+                        if self.bar < 0.3 {
+                            ui.disable(); // nobody clicks on what they can't see
+                        }
+                        let width = ((ui.available_width() - 30.0) / 4.0).min(BUTTON.x);
+                        // From right to left.
+                        if bar_button(ui, "Quit", width, false) {
+                            action = Some(Action::Quit);
+                        }
+                        for (text, page) in [
+                            ("Settings", Page::Settings),
+                            ("Level editor", Page::Edit),
+                            ("Play", Page::Play),
+                        ] {
+                            if bar_button(ui, text, width, page == Page::Play) {
+                                self.turn_to(page);
+                            }
+                        }
+                    });
                 });
-                None
-            }
-        }
+            });
+        action
     }
 
-    fn show_problem(&self, ui: &mut Ui) {
-        if let Some(problem) = &self.problem {
-            ui.colored_label(WARNING, problem);
-            ui.add_space(8.0);
-        }
+    /// The other pages: a panel on the left, like those in the game.
+    fn panel(&mut self, context: &egui::Context, settings: &mut Graphics) -> Option<Action> {
+        let screen = context.content_rect();
+        let (title, width) = match self.page {
+            Page::Play => ("Play", WIDE),
+            Page::Edit => ("Level editor", WIDE),
+            _ => ("Settings", NARROW),
+        };
+        let mut action = None;
+        let area = egui::Area::new(egui::Id::unique(("home panel", title)))
+            .fixed_pos(screen.min + vec2(MARGIN, MARGIN))
+            .show(context, |ui| {
+                theme::frame().inner_margin(16).show(ui, |ui| {
+                    let height = screen.height() - MARGIN * 2.0 - 32.0;
+                    ui.set_width(width.min(screen.width() - MARGIN * 2.0 - 32.0));
+                    ui.set_max_height(height);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::title(title).font(theme::display(24.0)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let back = egui::Button::new("Back").min_size(vec2(76.0, 28.0));
+                            if ui.add(back).clicked() {
+                                self.back();
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    if let Some(problem) = &self.problem {
+                        ui.colored_label(WARNING, problem);
+                        ui.add_space(6.0);
+                    }
+                    action = match self.page {
+                        Page::Play => self.level_list(ui, false),
+                        Page::Edit => {
+                            let width = ui.available_width();
+                            if theme::main_button(ui, "New level", theme::CHOSEN, width).clicked() {
+                                return action = Some(Action::Edit(None));
+                            }
+                            ui.add_space(4.0);
+                            self.level_list(ui, true)
+                        }
+                        Page::Settings => {
+                            ui.spacing_mut().item_spacing.y = 10.0;
+                            ui.spacing_mut().slider_width = 170.0;
+                            settings.show(ui);
+                            None
+                        }
+                        Page::Main => None, // it has just been chosen
+                    };
+                });
+            });
+        theme::brackets(context, &area.response, theme::ACCENT);
+        action
     }
 
-    fn main_page(&mut self, ui: &mut Ui) -> Option<Action> {
-        self.show_logo(ui);
-        ui.add_space(36.0);
-        self.show_problem(ui);
-        for (text, page) in [
-            ("Play", Page::Play),
-            ("Level editor", Page::Edit),
-            ("Settings", Page::Settings),
-        ] {
-            if big_button(ui, text).clicked() {
-                self.turn_to(page);
-            }
-            ui.add_space(8.0);
-        }
-        let quit = big_button(ui, "Quit").clicked();
-        quit.then_some(Action::Quit)
-    }
-
-    fn show_logo(&mut self, ui: &mut Ui) {
+    fn logo(&mut self, context: &egui::Context) -> Option<TextureHandle> {
         if self.logo.is_none() {
-            self.logo = load_logo(ui.ctx())
+            self.logo = read_picture(LOGO)
                 .inspect_err(|e| eprintln!("warning: no logo: {e:#}"))
-                .ok();
+                .ok()
+                .map(|logo| show_picture(context, LOGO, &logo));
         }
-        ui.add_space(20.0);
-        if let Some(logo) = &self.logo {
-            let size = logo.resolution_vec2();
-            let width = ui.available_width();
-            ui.image((logo.id(), vec2(width, width * size.y / size.x)));
-        } else {
-            ui.label(RichText::new(TITLE).size(34.0).strong());
-        }
+        self.logo.clone()
     }
 
     fn level_list(&self, ui: &mut Ui, edit: bool) -> Option<Action> {
@@ -247,7 +299,7 @@ impl HomeUi {
                 if level.show(ui) {
                     chosen = Some(level.file.clone());
                 }
-                ui.add_space(8.0);
+                ui.add_space(2.0);
             }
         });
         chosen.map(|file| match edit {
@@ -256,25 +308,13 @@ impl HomeUi {
         })
     }
 
-    /// Look at the first ship from changing directions. It stays to the right of the menu.
-    pub fn move_camera(&mut self, elapsed: Duration, scene: &mut Scene) {
-        self.swing += elapsed.as_secs_f32().min(0.1) * SWING_SPEED;
-        let ship = scene.fleet.ships.first();
-        let center = ship.map_or(Vec2::ZERO, |ship| ship.position);
-        let way = Vec2::from_angle(SWING_MIDDLE + self.swing.sin() * SWING);
-        let from = Vec3::new(
-            center.x + way.x * CAMERA_DISTANCE,
-            34.0,
-            center.y + way.y * CAMERA_DISTANCE,
-        );
-        // Looking past the ship on its left puts it on the right.
-        let aim = center + way.perp() * CAMERA_DISTANCE * 0.26;
-        let forward = (Vec3::new(aim.x, 26.0, aim.y) - from).normalize();
-        scene.camera.place(&CameraStart {
-            position: from.to_array(),
-            heading: forward.x.atan2(-forward.z).to_degrees(),
-            pitch: forward.y.asin().to_degrees(),
-        });
+    /// Go on with the show in the background. Call it after the scene was
+    /// updated by the same time.
+    pub fn play_montage(&mut self, elapsed: Duration, scene: &mut Scene) {
+        // Until everything is loaded, the scene is still the one of the game.
+        if !matches!(self.chosen, Some((Action::Home, _))) {
+            self.montage.update(elapsed, scene);
+        }
     }
 }
 
@@ -311,21 +351,29 @@ impl Entry {
                 .ctx()
                 .read_response(id)
                 .is_some_and(|response| response.hovered());
-        let fill = if is_hovered { CARD_HOVERED } else { CARD };
+        let (fill, edge) = match is_hovered {
+            true => (theme::CARD_HOVERED, theme::ACCENT),
+            false => (theme::CARD, theme::EDGE),
+        };
         let card = egui::Frame::new()
             .fill(fill)
-            .corner_radius(6)
-            .inner_margin(12)
+            .corner_radius(2)
+            .inner_margin(egui::Margin::symmetric(14, 9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::Label::new(RichText::new(&self.name).size(18.0).strong())
-                            .selectable(false),
+                        egui::Label::new(
+                            RichText::new(&self.name)
+                                .font(theme::display(16.0))
+                                .color(Color32::WHITE),
+                        )
+                        .selectable(false),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add(
-                            egui::Label::new(RichText::new(&self.file).weak()).selectable(false),
+                            egui::Label::new(RichText::new(&self.file).small().weak())
+                                .selectable(false),
                         );
                     });
                 });
@@ -335,6 +383,9 @@ impl Entry {
                 };
                 ui.add(egui::Label::new(text).selectable(false).wrap());
             });
+        let mut mark = card.response.rect;
+        mark.set_width(3.0);
+        ui.painter().rect_filled(mark, 0.0, edge);
         let sense = if is_usable {
             Sense::click()
         } else {
@@ -428,71 +479,76 @@ fn big_button(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 fn loading(context: &egui::Context) {
-    egui::Area::new(egui::Id::unique("loading"))
+    let area = egui::Area::new(egui::Id::unique("loading"))
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(context, |ui| {
-            egui::Frame::new()
-                .fill(PANEL)
-                .corner_radius(8)
-                .inner_margin(MARGIN)
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Loading...").size(26.0).strong())
-                });
+            theme::frame().inner_margin(24).show(ui, |ui| {
+                ui.label(theme::title("Loading...").font(theme::display(24.0)))
+            });
         });
+    theme::brackets(context, &area.response, theme::ACCENT);
 }
 
-fn load_logo(context: &egui::Context) -> anyhow::Result<TextureHandle> {
-    let (width, height) = image::image_dimensions(Path::new(LOGO))?;
+/// A button of the bar. `is_main` is for the one that matters most.
+fn bar_button(ui: &mut Ui, text: &str, width: f32, is_main: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, BUTTON.y), Sense::click());
+    let is_hovered = response.hovered();
+    let (fill, edge) = match (is_main, is_hovered) {
+        (true, false) => (theme::CHOSEN, theme::ACCENT.gamma_multiply(0.6)),
+        (true, true) => (theme::CHOSEN.gamma_multiply(1.5), theme::ACCENT),
+        (false, true) => (theme::CARD_HOVERED, theme::ACCENT),
+        (false, false) => (theme::BACK.gamma_multiply(0.7), theme::EDGE),
+    };
+    let edge = egui::Stroke::new(1.0, edge);
+    let painter = ui.painter();
+    painter.rect(rect, 2.0, fill, edge, egui::StrokeKind::Inside);
+    let color = if is_main || is_hovered {
+        Color32::WHITE
+    } else {
+        theme::TEXT
+    };
+    let size = (width / 10.0).clamp(11.0, 17.0);
+    let (at, font) = (rect.center(), theme::display(size));
+    painter.text(at, Align2::CENTER_CENTER, text.to_uppercase(), font, color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+}
+
+/// Makes the bottom of the picture darker, so that the bar can be read on it.
+fn shade(context: &egui::Context, screen: egui::Rect, strength: f32) {
+    let top = (screen.bottom() - SHADE).max(screen.top());
+    let dark = Color32::from_black_alpha((strength * 215.0) as u8);
+    let mut mesh = egui::Mesh::default();
+    for (y, color) in [(top, Color32::TRANSPARENT), (screen.bottom(), dark)] {
+        mesh.colored_vertex(egui::pos2(screen.left(), y), color);
+        mesh.colored_vertex(egui::pos2(screen.right(), y), color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    let painter = context.layer_painter(egui::LayerId::background());
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+pub fn read_picture(path: &str) -> anyhow::Result<RgbaImage> {
+    let (width, height) = image::image_dimensions(path)?;
     anyhow::ensure!(
         width.max(height) <= MOST_LOGO_PIXELS,
-        "{LOGO} may have at most {MOST_LOGO_PIXELS} pixels along a side"
+        "{path} may have at most {MOST_LOGO_PIXELS} pixels along a side"
     );
-    let picture = image::open(LOGO)?.into_rgba8();
-    let size = [width as usize, height as usize];
-    let picture = egui::ColorImage::from_rgba_unmultiplied(size, &picture);
-    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-    Ok(context.load_texture("logo", picture, options))
+    Ok(image::open(path)?.into_rgba8())
 }
 
-/// The view behind the home screen: a few warships on their way north.
+pub fn show_picture(context: &egui::Context, name: &str, picture: &RgbaImage) -> TextureHandle {
+    let size = [picture.width() as usize, picture.height() as usize];
+    let picture = egui::ColorImage::from_rgba_unmultiplied(size, picture);
+    let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+    context.load_texture(name, picture, options)
+}
+
+/// The level behind the home screen.
 pub fn backdrop(catalog: &Catalog) -> Level {
-    let warship = catalog
-        .ships
-        .iter()
-        .find(|(_, ship)| ship.class == ShipClass::Warship);
-    let ships = warship.map_or(Vec::new(), |(id, _)| {
-        FORMATION
-            .map(|position| ShipPlacement {
-                ship: id.clone(),
-                position,
-                heading: 0.0,
-                loadout: None,
-                group: Some(TITLE.into()),
-            })
-            .into()
-    });
-    let mut level = Level {
-        name: TITLE.into(),
-        sea_state: 3.6,
-        ships,
-        ..Level::default()
-    };
-    level.weather.sun_elevation = 24.0;
-    level.weather.sun_heading = 135.0;
-    level.weather.cloud_coverage = 0.4;
-    level.groups.push(GroupDef {
-        depth: Default::default(),
-        towing: false,
-        automatic: false,
-        name: TITLE.into(),
-        side: Side::Ally,
-        radar: RadarMode::Active,
-        // These are under way from the start.
-        role: GroupRole::Merchant,
-        speed: 18.0,
-        orders: vec!["move 45 km north".parse().expect("a valid order")],
-    });
-    level
+    montage::stage(catalog, TITLE)
 }
 
 #[cfg(test)]
@@ -505,14 +561,5 @@ mod tests {
         home.turn_to(Page::Play);
         assert_eq!(home.levels.len(), level_names().len());
         assert!(home.levels.iter().all(|level| level.text.is_ok()));
-    }
-
-    #[test]
-    fn the_backdrop_is_a_valid_level_without_a_battle() {
-        let (catalog, _) = Catalog::load();
-        let level = backdrop(&catalog);
-        level.check_limits().unwrap();
-        assert_eq!(level.ships.len(), FORMATION.len());
-        assert!(level.battle.is_none());
     }
 }

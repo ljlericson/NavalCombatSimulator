@@ -36,7 +36,7 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: PatchInstance) -> Vertex
     let xz = land.corner + grid * land.cell;
     var out: VertexOutput;
     out.position = vec3f(xz.x, land_height(grid), xz.y);
-    out.clip_position = frame.view_proj * vec4f(out.position, 1.0);
+    out.clip_position = to_clip(out.position);
     out.grid = grid;
     return out;
 }

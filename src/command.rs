@@ -5,36 +5,49 @@
 //! level. Groups are part of the level, but editing them doesn't restart it.
 //! During a battle, only the player's own groups can be commanded.
 
-use egui::{Align2, Color32, ComboBox, DragValue, RichText, Slider, Stroke, Ui};
-use glam::Vec2;
+use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Slider, Ui};
+use glam::{Vec2, Vec4};
 
 use crate::combat::weapons::Role;
-use crate::combat_ui::{describe_contact, draw_marks};
+use crate::combat_ui::{contact_color, describe_contact, draw_marks};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
 use crate::events::GameEvent;
-use crate::fleet::{Group, When};
+use crate::fleet::{Fleet, Group, When};
+use crate::fleet_ui;
 use crate::orders::{Depth, Order, RadarMode, SonarMode};
+use crate::radar_ui::MapView;
 use crate::scene::{ObjectId, Scene};
+use crate::sea_lines::SeaLine;
 use crate::ship::{KNOT, Ship};
-use crate::world_ui::{
-    ENEMY_COLOR, ROUTE_COLOR, SELECTED_COLOR, Viewport, draw_routes, group_labels,
-};
+use crate::theme::{self, wide_button};
+use crate::world_ui::{ENEMY_COLOR, ROUTE_COLOR, SELECTED_COLOR, Viewport, group_labels};
 
-const PANEL_WIDTH: f32 = 270.0;
+const PANEL_WIDTH: f32 = 292.0;
 /// Seconds for which a message stays on the screen.
 const MESSAGE_TIME: f64 = 8.0;
+/// More of them would push the rest of the panel out of sight.
+const FEW_CONTACTS: usize = 5;
 
 pub struct Command {
     pub show_routes: bool,
+    /// The level editor takes the place of the list of groups.
+    pub is_editor_open: bool,
+    /// Which part of the sea the map shows.
+    pub map: MapView,
     selected: Selected,
     /// The number of the enemy contact that the player is looking at.
     contact: Option<u32>,
+    /// List every contact, not only the first few.
+    all_contacts: bool,
     /// The next click on the map is a destination.
     choosing_place: bool,
     timing: Timing,
     kilometres: f32,
-    knots: f32,
+    /// While the slider is being moved.
+    knots: Option<f32>,
+    /// From the group to the place under the cursor, while choosing one.
+    preview: Option<[Vec2; 2]>,
     /// Why the last order wasn't accepted.
     error: Option<String>,
     messages: Vec<Message>,
@@ -72,12 +85,16 @@ impl Command {
     pub fn new() -> Self {
         Self {
             show_routes: true,
+            is_editor_open: false,
+            map: MapView::new(),
             selected: Selected::Nothing,
             contact: None,
+            all_contacts: false,
             choosing_place: false,
             timing: Timing::Now,
             kilometres: 1.0,
-            knots: 20.0,
+            knots: None,
+            preview: None,
             error: None,
             messages: Vec::new(),
             cursor: egui::CursorIcon::Default,
@@ -147,6 +164,7 @@ impl Command {
         self.selected = selected;
         self.choosing_place = false;
         self.timing = Timing::Now;
+        self.knots = None;
         self.error = None;
     }
 
@@ -154,6 +172,8 @@ impl Command {
     pub fn cancel(&mut self) -> bool {
         if self.choosing_place {
             self.choosing_place = false;
+        } else if self.map.is_open {
+            self.map.close();
         } else if self.selected != Selected::Nothing || self.contact.is_some() {
             self.deselect();
         } else {
@@ -169,11 +189,15 @@ impl Command {
                     return; // whoever it protected is gone, which is no success
                 }
                 let name = &scene.fleet.groups[*group].name;
-                self.tell(format!("{name}: done, {order}"));
+                self.tell(match order {
+                    Order::MoveTo { .. } | Order::MoveBy { .. } => format!("{name} has arrived"),
+                    _ => format!("{name}: done, {order}"),
+                });
             }
             GameEvent::Report { text } => self.tell(text.clone()),
             GameEvent::SceneLoaded => {
                 self.contact = None;
+                self.map.close();
                 self.messages.clear();
             }
             _ => {}
@@ -212,27 +236,39 @@ impl Command {
                     self.deselect();
                 }
             }
-            Selected::Group(group) if *group >= level.groups.len() => self.deselect(),
+            // Nor may the player ever see the orders of the enemy.
+            Selected::Group(group)
+                if *group >= level.groups.len() || !scene.may_command(*group) =>
+            {
+                self.deselect();
+            }
             _ => {}
         }
         let picture = scene.battle.picture(Side::Ally);
         self.contact = self.contact.filter(|id| picture.contact(*id).is_some());
 
-        let view = Viewport::new(context.content_rect(), &scene.camera);
-        let painter = context.layer_painter(egui::LayerId::background());
-        if self.show_routes {
-            draw_routes(&painter, &view, scene);
-        }
-        let from = self.selected_group().and_then(|g| scene.fleet.center(g));
-        draw_marks(&painter, &view, scene, self.contact, from);
-        let label = group_labels(context, &view, scene, self.selected_group());
+        self.preview = None;
+        let label = if self.map.is_open {
+            None // it covers the world
+        } else {
+            let view = Viewport::new(context.content_rect(), &scene.camera);
+            let painter = context.layer_painter(egui::LayerId::background());
+            let from = self.selected_group().and_then(|g| scene.fleet.center(g));
+            draw_marks(&painter, &view, scene, self.contact, from);
+            group_labels(context, &view, scene, self.selected_group())
+        };
         if let Some(group) = label {
             self.select_group(group);
         }
         let before = level.clone();
         self.show_messages(context);
+        if !self.is_editor_open {
+            fleet_ui::show(context, scene, self);
+        }
         self.panel(context, level, catalog, scene);
-        self.world_input(context, &painter, &view, level, scene, label.is_some());
+        if !self.map.is_open {
+            self.world_input(context, level, scene, label.is_some());
+        }
         Change::between(&before, level)
     }
 
@@ -240,12 +276,11 @@ impl Command {
     fn world_input(
         &mut self,
         context: &egui::Context,
-        painter: &egui::Painter,
-        view: &Viewport,
         level: &mut Level,
         scene: &mut Scene,
         label_clicked: bool,
     ) {
+        let view = Viewport::new(context.content_rect(), &scene.camera);
         let (clicked, double, shift, turning) = context.input(|i| {
             let left = egui::PointerButton::Primary;
             (
@@ -280,7 +315,9 @@ impl Command {
                 return; // the sky
             };
             let place = Vec2::from(rounded(place));
-            preview_move(painter, view, scene, group, place, pointer);
+            let painter = context.layer_painter(egui::LayerId::background());
+            self.preview = scene.fleet.center(group).map(|center| [center, place]);
+            describe_move(&painter, scene, group, place, pointer);
             if clicked {
                 self.choose_place(place, shift, level, scene);
             }
@@ -334,19 +371,83 @@ impl Command {
 
     /// The destination has been clicked. With `more`, another one follows.
     pub fn choose_place(&mut self, place: Vec2, more: bool, level: &mut Level, scene: &mut Scene) {
+        self.send(place, more, level, scene);
+        self.choosing_place = more;
+    }
+
+    /// Let the selected group go there, after its other orders if there are
+    /// `more` places in a row.
+    pub fn send(&mut self, place: Vec2, more: bool, level: &mut Level, scene: &mut Scene) {
         let Some(group) = self.selected_group() else {
             return;
         };
         let position = rounded(place);
+        let order = Order::MoveTo { position };
         if more && self.timing == Timing::Now {
-            // Several places in a row make a route.
-            scene
-                .fleet
-                .give(group, Order::MoveTo { position }, When::Later);
+            scene.fleet.give(group, order, When::Later);
         } else {
-            self.give(group, Order::MoveTo { position }, level, scene);
+            self.give(group, order, level, scene);
         }
-        self.choosing_place = more;
+    }
+
+    /// Turn the camera and the map to a group.
+    pub fn look_at(&mut self, group: usize, scene: &mut Scene) {
+        self.map.follow();
+        let Some(center) = scene.fleet.center(group) else {
+            return;
+        };
+        let members = &scene.fleet.groups[group].members;
+        let first = members.first().map(|&ship| &scene.fleet.ships[ship]);
+        match first.filter(|ship| ship.is_submerged()) {
+            Some(ship) => scene.camera.dive_to(ship.position, ship.depth),
+            None => scene.camera.visit(center, VISIT_DISTANCE * 2.0),
+        }
+    }
+
+    /// What to draw on the sea: routes, the edges of zones, and how well the
+    /// position of the chosen contact is known.
+    pub fn sea_lines(&self, scene: &Scene) -> Vec<SeaLine> {
+        let mut lines = Vec::new();
+        for zone in &scene.battle.scenario.battle.zones {
+            let color = linear(SELECTED_COLOR, 0.55);
+            let center = zone.position.into();
+            lines.push(SeaLine::circle(center, zone.radius, color, true));
+        }
+        let contact = self.contact;
+        let contact = contact.and_then(|id| scene.battle.picture(Side::Ally).contact(id));
+        if let Some(contact) = contact.filter(|contact| contact.error > 300.0) {
+            let color = linear(SELECTED_COLOR, 0.5);
+            let circle = SeaLine::circle(contact.position, contact.error, color, true);
+            lines.push(circle);
+        }
+        if let Some(way) = self.preview {
+            lines.push(SeaLine {
+                points: way.to_vec(),
+                color: linear(SELECTED_COLOR, 0.8),
+                dashed: true,
+            });
+        }
+        if !self.show_routes {
+            return lines;
+        }
+        let camera = Vec2::new(scene.camera.position.x, scene.camera.position.z);
+        for (index, ship) in scene.fleet.ships.iter().enumerate() {
+            let Some(goal) = ship.route().last().filter(|_| scene.is_own(index)) else {
+                continue;
+            };
+            let group = scene.fleet.group_of(index);
+            let is_selected = group.is_some() && group == self.selected_group();
+            let color = linear(ROUTE_COLOR, if is_selected { 0.65 } else { 0.35 });
+            let radius = (goal.distance(camera) * 0.008).clamp(12.0, 400.0);
+            lines.push(SeaLine::circle(*goal, radius, color, false));
+            let points = std::iter::once(&ship.position).chain(ship.route());
+            lines.push(SeaLine {
+                points: points.copied().collect(),
+                color,
+                dashed: true,
+            });
+        }
+        lines
     }
 
     fn give(&mut self, group: usize, order: Order, level: &mut Level, scene: &mut Scene) {
@@ -379,24 +480,40 @@ impl Command {
             Selected::Group(_) => "Naval group",
         };
         let mut open = true;
-        let height = context.content_rect().height() - 90.0;
-        egui::Window::new(title)
-            .id(egui::Id::unique("command"))
+        let height = (context.content_rect().height() - 84.0).max(100.0);
+        let panel = egui::Area::new(egui::Id::unique("command"))
             .anchor(Align2::RIGHT_TOP, [-12.0, 12.0])
-            .default_width(PANEL_WIDTH)
-            .auto_sized()
-            .collapsible(false)
-            .open(&mut open)
             .show(context, |ui| {
-                ui.set_width(PANEL_WIDTH);
-                // Only as tall as needed, but never taller than the window.
-                let scroll = egui::ScrollArea::vertical().max_height(height.max(100.0));
-                scroll.show(ui, |ui| match self.selected.clone() {
-                    Selected::Nothing => {}
-                    Selected::Ships(ships) => self.ship_panel(ui, &ships, level, catalog, scene),
-                    Selected::Group(group) => self.group_panel(ui, group, level, catalog, scene),
-                });
+                theme::frame().show(ui, |ui| {
+                    ui.set_width(PANEL_WIDTH);
+                    theme::make_room(ui, height);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::title(title));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let close = ui.button("×").on_hover_text("Close (Esc)");
+                            open = !close.clicked();
+                            if let Some(group) = self.selected_group() {
+                                let hint = "Bring the camera and the map here";
+                                if ui.button("Look at").on_hover_text(hint).clicked() {
+                                    self.look_at(group, scene);
+                                }
+                            }
+                        });
+                    });
+                    // Only as tall as needed, but never taller than the window.
+                    let scroll = egui::ScrollArea::vertical().max_height(height);
+                    scroll.show(ui, |ui| match self.selected.clone() {
+                        Selected::Nothing => {}
+                        Selected::Ships(ships) => {
+                            self.ship_panel(ui, &ships, level, catalog, scene)
+                        }
+                        Selected::Group(group) => {
+                            self.group_panel(ui, group, level, catalog, scene)
+                        }
+                    });
+                })
             });
+        theme::brackets(context, &panel.response, theme::ACCENT);
         if !open {
             self.deselect();
         }
@@ -520,14 +637,22 @@ impl Command {
         // Missing for one frame after it was made.
         if index < scene.fleet.groups.len() {
             self.current_orders(ui, index, scene);
-            ui.separator();
-            if scene.fleet.has_enemies() {
-                self.combat(ui, index, level, catalog, scene);
-                ui.separator();
-            }
+            theme::section(ui, "Orders");
             self.new_order(ui, index, level, scene);
+            let mut order = None;
+            if scene.fleet.has_enemies() {
+                theme::section(ui, "Contacts");
+                order = self.targets(ui, index, scene);
+            }
+            order = order.or(stance(ui, index, scene));
+            if let Some(order) = order {
+                scene.fleet.give(index, order, When::Now);
+            }
+            if scene.fleet.has_enemies() {
+                theme::section(ui, "Ships");
+                ships_and_weapons(ui, index, level, catalog, scene);
+            }
         }
-        ui.separator();
         self.group_settings(ui, index, level, catalog, scene);
     }
 
@@ -535,26 +660,20 @@ impl Command {
         let group = &scene.fleet.groups[index];
         let ships = group.members.len();
         ui.weak(format!(
-            "{ships} {}, up to {} knots",
+            "{ships} {}, up to {:.0} knots",
             if ships == 1 { "ship" } else { "ships" },
             group.knots
         ));
-        let orders: Vec<_> = group
-            .orders()
-            .map(|order| match order {
-                Order::Escort { group } => {
-                    let other = scene.fleet.groups.get(*group);
-                    format!("escort {}", other.map_or("nobody", |other| &other.name))
-                }
-                other => other.to_string(),
-            })
+        let orders = group.orders();
+        let orders: Vec<_> = orders
+            .map(|order| order_text(order, index, &scene.fleet))
             .collect();
         if orders.is_empty() {
             ui.label("Waiting for orders");
         }
         let mut cancel = None;
         for (i, order) in orders.iter().enumerate() {
-            if removable(ui, &format!("{}. {order}", i + 1), "Cancel this order") {
+            if removable(ui, order, "Cancel this order") {
                 cancel = Some(i);
             }
         }
@@ -563,67 +682,42 @@ impl Command {
         }
     }
 
-    /// Radar, contacts, attacks and what is left to fire.
-    fn combat(
-        &mut self,
-        ui: &mut Ui,
-        index: usize,
-        level: &Level,
-        catalog: &Catalog,
-        scene: &mut Scene,
-    ) {
-        let group = &scene.fleet.groups[index];
+    /// What the group could attack, or is attacking.
+    fn targets(&mut self, ui: &mut Ui, index: usize, scene: &Scene) -> Option<Order> {
         let mut order = None;
-        let mut on = group.automatic;
-        let automatic = ui.checkbox(&mut on, "Automatic").on_hover_text(
-            "The group shoots down missiles and runs from torpedoes without asking, and proposes \
-             targets. It still asks for permission before it attacks anybody.",
-        );
-        if automatic.changed() {
-            order = Some(Order::Automatic { on });
-        }
-        let has_radar = |ship: &usize| scene.fleet.ships[*ship].equipment.radar.is_some();
-        if group.members.iter().any(has_radar) {
-            ui.horizontal(|ui| {
-                ui.strong("Radar");
-                for (mode, name, hint) in [
-                    (
-                        RadarMode::Active,
-                        "Active",
-                        "Finds ships up to the horizon and guides interceptors, but the enemy \
-                     hears it from far beyond the horizon",
-                    ),
-                    (
-                        RadarMode::Passive,
-                        "Passive",
-                        "Only listens to the radars of others",
-                    ),
-                ] {
-                    let chosen = ui.selectable_label(group.radar == mode, name);
-                    if chosen.on_hover_text(hint).clicked() {
-                        order = Some(Order::Radar { mode });
-                    }
-                }
-            });
-        }
-
-        order = order.or(under_water(ui, group, &scene.fleet.ships));
-
-        ui.strong("Contacts");
+        let group = &scene.fleet.groups[index];
         let center = scene.fleet.center(index).unwrap_or_default();
         let picture = scene.battle.picture(group.side);
         let mut contacts: Vec<_> = picture.contacts.iter().collect();
+        // Enemies first, then the closest.
         contacts.sort_by(|a, b| {
             let distance = |place: Vec2| place.distance(center);
-            distance(a.position).total_cmp(&distance(b.position))
+            let closer = distance(a.position).total_cmp(&distance(b.position));
+            scene.is_enemy(b).cmp(&scene.is_enemy(a)).then(closer)
         });
-        if contacts.is_empty() {
+        let count = contacts.len();
+        if count == 0 {
             ui.weak("Nothing found yet");
         }
+        if !self.all_contacts && count > FEW_CONTACTS + 1 {
+            let mut place = 0;
+            contacts.retain(|contact| {
+                place += 1;
+                place <= FEW_CONTACTS || self.contact == Some(contact.id)
+            });
+        }
+        let hidden = count - contacts.len();
         for contact in contacts {
             let chosen = self.contact == Some(contact.id);
-            let row = ui.selectable_label(chosen, describe_contact(contact, center));
+            let text = describe_contact(contact, center);
+            let text = RichText::new(text).color(if chosen {
+                Color32::WHITE
+            } else {
+                contact_color(contact, scene)
+            });
+            let row = ui.add(egui::Button::selectable(chosen, text).truncate());
             let row = row.on_hover_ui(|ui| {
+                ui.label(describe_contact(contact, center));
                 ui.label(format!("Position known to within {:.0} m", contact.error));
                 if contact.velocity != Vec2::ZERO {
                     let knots = contact.velocity.length() / KNOT;
@@ -634,147 +728,139 @@ impl Command {
                 self.contact = Some(contact.id);
             }
         }
+        if hidden > 0 && ui.button(format!("Show {hidden} more")).clicked() {
+            self.all_contacts = true;
+        } else if self.all_contacts && count > FEW_CONTACTS + 1 && ui.button("Show fewer").clicked()
+        {
+            self.all_contacts = false;
+        }
+        let width = ui.available_width();
         if let Some(contact) = group.attack {
             ui.colored_label(WARNING, format!("Attacking contact {contact}"));
-            if wide_button(ui, "Cease fire").clicked() {
+            if theme::main_button(ui, "Cease fire", theme::DANGER, width).clicked() {
                 order = Some(Order::CeaseFire);
             }
         } else if let Some(contact) = self.contact {
-            let text = RichText::new(format!("Attack contact {contact}")).color(SELECTED_COLOR);
+            let text = format!("Attack contact {contact}");
             let hint = "The ships will suggest how, and wait for your approval";
-            if wide_button(ui, text).on_hover_text(hint).clicked() {
+            let attack = theme::main_button(ui, &text, theme::DANGER, width);
+            if attack.on_hover_text(hint).clicked() {
                 order = Some(Order::Attack { contact });
             }
         } else if !picture.contacts.is_empty() {
             ui.weak("Select one to attack it");
         }
-
-        let has_rockets = |ship: &usize| {
-            let mounts = &scene.fleet.ships[*ship].equipment.mounts;
-            let mut loads = mounts.iter().flat_map(|mount| &mount.load);
-            loads.any(|(munition, _)| munition.role == Role::Screen)
-        };
-        let has_rockets = group.members.iter().any(has_rockets);
-        let rockets: u32 = group
-            .members
-            .iter()
-            .map(|&ship| scene.fleet.ships[ship].equipment.count(Role::Screen))
-            .sum();
-        let screen = egui::Button::new(format!("Chaff screen ({rockets} rockets left)"))
-            .min_size([ui.available_width(), 24.0].into());
-        let hint = "Rockets hang a curtain of chaff between the group and the nearest enemy. No \
-                    radar sees through it for ten minutes, not yours either. Go passive as \
-                    well, or your radar can still be heard, and sail away behind it.";
-        if has_rockets
-            && ui
-                .add_enabled(rockets > 0, screen)
-                .on_hover_text(hint)
-                .clicked()
-        {
-            order = Some(Order::ChaffScreen);
-        }
-
-        let members = group.members.clone();
-        egui::CollapsingHeader::new("State and weapons")
-            .default_open(true)
-            .show(ui, |ui| {
-                for &ship in &members {
-                    let ship = &scene.fleet.ships[ship];
-                    ui.label(ship_name(level, catalog, ship.placement));
-                    ship_state(ui, ship);
-                    if ship.is_evading() {
-                        ui.colored_label(WARNING, "Running from a torpedo");
-                    }
-                }
-                stores(ui, members.iter().map(|&ship| &scene.fleet.ships[ship]));
-            });
-        if let Some(order) = order {
-            scene.fleet.give(index, order, When::Now);
-        }
+        order
     }
 
     /// Ways to make an order. New kinds of orders get their controls here.
     fn new_order(&mut self, ui: &mut Ui, index: usize, level: &mut Level, scene: &mut Scene) {
-        ui.strong("New order");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.timing, Timing::Now, "Now")
-                .on_hover_text("Replaces the current orders");
-            ui.selectable_value(&mut self.timing, Timing::Queue, "Afterwards")
-                .on_hover_text("When the other orders are done");
-            if !scene.has_fog() {
-                ui.selectable_value(&mut self.timing, Timing::LevelStart, "At level start")
-                    .on_hover_text("Saved with the level, and given whenever it starts");
-            }
-        });
+        let mut timings = vec![
+            (Timing::Now, "Now", "Replaces the current orders"),
+            (
+                Timing::Queue,
+                "Afterwards",
+                "When the other orders are done",
+            ),
+        ];
+        if !scene.has_fog() {
+            let hint = "Saved with the level, and given whenever it starts";
+            timings.push((Timing::LevelStart, "At level start", hint));
+        }
+        if let Some(timing) = theme::choice(ui, "When", Some(self.timing), &timings) {
+            self.timing = timing;
+        }
 
         let mut order = None;
-        if self.choosing_place {
-            if wide_button(ui, "Click on the map... (Esc cancels)").clicked() {
-                self.choosing_place = false;
+        let others: Vec<usize> = (0..scene.fleet.groups.len())
+            .filter(|&other| scene.fleet.can_escort(index, other))
+            .collect();
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 12.0) / 3.0;
+            let size = egui::vec2(width, 34.0);
+            let big = |text: &'static str| egui::Button::new(text).min_size(size);
+            let hint = "Then click where to go, on the sea or on the map. Hold Shift for several \
+                        places in a row.";
+            let sail = egui::Button::selectable(self.choosing_place, "Move to...")
+                .frame_when_inactive(true)
+                .min_size(size);
+            if ui.add_sized(size, sail).on_hover_text(hint).clicked() {
+                self.choosing_place = !self.choosing_place;
             }
-            ui.weak("Hold Shift to add several places in a row.");
-        } else if wide_button(ui, "Move to a place on the map").clicked() {
-            self.choosing_place = true;
+            ui.add_enabled_ui(!others.is_empty(), |ui| {
+                let menu = egui::containers::menu::MenuButton::from_button(big("Escort..."));
+                let (escort, _) = menu.ui(ui, |ui| {
+                    for &other in &others {
+                        if ui.button(&scene.fleet.groups[other].name).clicked() {
+                            order = Some(Order::Escort { group: other });
+                        }
+                    }
+                });
+                escort.on_hover_text("Sail around a group, and shoot down what is fired at it");
+            });
+            if ui.add_sized(size, big("Stop")).clicked() {
+                order = Some(Order::Stop);
+            }
+        });
+        if self.choosing_place {
+            ui.colored_label(SELECTED_COLOR, "Click where to go. Esc cancels.");
         }
 
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label("Move");
+            let group = &scene.fleet.groups[index];
+            let ships = group.members.iter().map(|&ship| &scene.fleet.ships[ship]);
+            let speeds = ships.map(|ship| ship.hull.max_speed / KNOT);
+            let fastest = speeds.reduce(f32::min).unwrap_or(40.0).round();
+            let mut knots = self.knots.unwrap_or(group.knots).min(fastest);
+            ui.label("Speed");
+            ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(60.0);
+            let slider = Slider::new(&mut knots, 1.0..=fastest).fixed_decimals(0);
+            let slider = ui.add(slider.suffix(" kn"));
+            if slider.changed() {
+                self.knots = Some(knots);
+            }
+            // Only once it is let go, or it would give dozens of orders.
+            if !slider.dragged()
+                && let Some(knots) = self.knots.take()
+            {
+                let knots = knots.round();
+                order = Some(Order::SetSpeed { knots });
+            }
+        });
+
+        egui::CollapsingHeader::new("Move by distance").show(ui, |ui| {
+            ui.horizontal(|ui| {
                 ui.add(
                     DragValue::new(&mut self.kilometres)
                         .range(0.1..=100.0)
                         .speed(0.05)
                         .suffix(" km"),
                 );
-            });
-            egui::Grid::new("compass")
-                .spacing([3.0, 3.0])
-                .show(ui, |ui| {
-                    const COMPASS: [[Option<(&str, f32)>; 3]; 3] = [
-                        [Some(("NW", 315.0)), Some(("N", 0.0)), Some(("NE", 45.0))],
-                        [Some(("W", 270.0)), None, Some(("E", 90.0))],
-                        [Some(("SW", 225.0)), Some(("S", 180.0)), Some(("SE", 135.0))],
-                    ];
-                    for row in COMPASS {
-                        for direction in row {
-                            let Some((label, heading)) = direction else {
-                                ui.label("");
-                                continue;
-                            };
-                            let button = egui::Button::new(label).min_size([38.0, 22.0].into());
-                            if ui.add(button).clicked() {
-                                let distance = (self.kilometres * 1000.0).round();
-                                order = Some(Order::MoveBy { distance, heading });
+                egui::Grid::new("compass")
+                    .spacing([3.0, 3.0])
+                    .show(ui, |ui| {
+                        const COMPASS: [[Option<(&str, f32)>; 3]; 3] = [
+                            [Some(("NW", 315.0)), Some(("N", 0.0)), Some(("NE", 45.0))],
+                            [Some(("W", 270.0)), None, Some(("E", 90.0))],
+                            [Some(("SW", 225.0)), Some(("S", 180.0)), Some(("SE", 135.0))],
+                        ];
+                        for row in COMPASS {
+                            for direction in row {
+                                let Some((label, heading)) = direction else {
+                                    ui.label("");
+                                    continue;
+                                };
+                                let button = egui::Button::new(label).min_size([40.0, 22.0].into());
+                                if ui.add(button).clicked() {
+                                    let distance = (self.kilometres * 1000.0).round();
+                                    order = Some(Order::MoveBy { distance, heading });
+                                }
                             }
+                            ui.end_row();
                         }
-                        ui.end_row();
-                    }
-                });
+                    });
+            });
         });
-        ui.horizontal(|ui| {
-            ui.add(Slider::new(&mut self.knots, 1.0..=40.0).fixed_decimals(0));
-            if ui.button("Set speed").clicked() {
-                let knots = self.knots.round();
-                order = Some(Order::SetSpeed { knots });
-            }
-        });
-        if wide_button(ui, "Stop").clicked() {
-            order = Some(Order::Stop);
-        }
-        let others: Vec<usize> = (0..scene.fleet.groups.len())
-            .filter(|&other| scene.fleet.can_escort(index, other))
-            .collect();
-        if !others.is_empty() {
-            ui.menu_button("Escort a group...", |ui| {
-                for other in others {
-                    if ui.button(&scene.fleet.groups[other].name).clicked() {
-                        order = Some(Order::Escort { group: other });
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Sail around it, and shoot down what is fired at it");
-        }
 
         if let Some(order) = order {
             self.give(index, order, level, scene);
@@ -797,7 +883,7 @@ impl Command {
         let members: Vec<usize> = (0..level.ships.len())
             .filter(|&i| is_member(&level.ships[i].group))
             .collect();
-        egui::CollapsingHeader::new(format!("Ships ({})", members.len()))
+        egui::CollapsingHeader::new(format!("Reorganise ({})", members.len()))
             .id_salt("members")
             .default_open(!scene.has_fog())
             .show(ui, |ui| {
@@ -854,28 +940,15 @@ impl Command {
                 });
         }
 
-        ui.horizontal(|ui| {
-            if ui.button("Look at").clicked()
-                && index < scene.fleet.groups.len()
-                && let Some(center) = scene.fleet.center(index)
-            {
-                let members = &scene.fleet.groups[index].members;
-                let first = members.first().map(|&ship| &scene.fleet.ships[ship]);
-                match first.filter(|ship| ship.is_submerged()) {
-                    Some(ship) => scene.camera.dive_to(ship.position, ship.depth),
-                    None => scene.camera.visit(center, VISIT_DISTANCE * 2.0),
-                }
-            }
-            if editing
-                && ui
-                    .button("Disband")
-                    .on_hover_text("Its ships stay, without a group")
-                    .clicked()
-            {
-                level.remove_group(index);
-                self.deselect();
-            }
-        });
+        if editing
+            && ui
+                .button("Disband")
+                .on_hover_text("Its ships stay, without a group")
+                .clicked()
+        {
+            level.remove_group(index);
+            self.deselect();
+        }
     }
 
     fn show_messages(&mut self, context: &egui::Context) {
@@ -889,7 +962,7 @@ impl Command {
             .anchor(Align2::CENTER_BOTTOM, [0.0, -20.0])
             .interactable(false)
             .show(context, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                theme::frame().show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                     for message in self.messages.iter().rev().take(6).rev() {
                         ui.label(match message.count {
@@ -902,10 +975,9 @@ impl Command {
     }
 }
 
-/// A line from the group to the place under the cursor.
-fn preview_move(
+/// Next to the cursor: how far it is to the place under it.
+pub fn describe_move(
     painter: &egui::Painter,
-    view: &Viewport,
     scene: &Scene,
     group: usize,
     place: Vec2,
@@ -917,10 +989,10 @@ fn preview_move(
     let Some(center) = scene.fleet.center(group) else {
         return;
     };
-    view.line(painter, center, place, Stroke::new(2.0, SELECTED_COLOR));
     let way = place - center;
-    let heading = way.x.atan2(-way.y).to_degrees().rem_euclid(360.0);
-    let mut text = format!("{:.1} km, {heading:.0}°", way.length() / 1000.0);
+    let mut text = format!("{:.1} km, {:03.0}°", way.length() / 1000.0, bearing(way));
+    let minutes = way.length() / (fleet_group.knots.max(1.0) * KNOT) / 60.0;
+    text += &format!("\nabout {minutes:.0} min at {:.0} knots", fleet_group.knots);
     let draught = fleet_group
         .members
         .iter()
@@ -931,10 +1003,37 @@ fn preview_move(
     }
     let at = pointer + egui::vec2(16.0, 12.0);
     let font = egui::FontId::proportional(14.0);
-    let text = painter.layout_no_wrap(text, font, ROUTE_COLOR);
-    let back = egui::Rect::from_min_size(at, text.size()).expand(4.0);
-    painter.rect_filled(back, 3.0, Color32::from_black_alpha(170));
-    painter.galley(at, text, ROUTE_COLOR);
+    let text = painter.layout_no_wrap(text, font, SELECTED_COLOR);
+    let back = egui::Rect::from_min_size(at, text.size()).expand(5.0);
+    painter.rect_filled(back, 2.0, theme::BACK);
+    painter.galley(at, text, SELECTED_COLOR);
+}
+
+/// Compass degrees.
+pub fn bearing(way: Vec2) -> f32 {
+    way.x.atan2(-way.y).to_degrees().rem_euclid(360.0)
+}
+
+/// An order as the player would say it, seen from the group that has it.
+pub fn order_text(order: &Order, group: usize, fleet: &Fleet) -> String {
+    match order {
+        Order::MoveTo { position } => {
+            let way = Vec2::from(*position) - fleet.center(group).unwrap_or_default();
+            let kilometres = way.length() / 1000.0;
+            format!("sail {kilometres:.0} km to {:03.0}°", bearing(way))
+        }
+        Order::Escort { group } => {
+            let other = fleet.groups.get(*group);
+            format!("escort {}", other.map_or("nobody", |other| &other.name))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// For lines on the sea.
+fn linear(color: Color32, opacity: f32) -> Vec4 {
+    let color = egui::Rgba::from(color);
+    Vec4::new(color.r(), color.g(), color.b(), opacity)
 }
 
 /// Does this ship belong to the player's navy?
@@ -950,63 +1049,78 @@ fn ship_name(level: &Level, catalog: &Catalog, index: usize) -> String {
     format!("{}. {name}", index + 1)
 }
 
-/// How deep the group is and how it listens. Returns what was changed.
+/// How the group defends itself, what it sends out and how deep it is. Returns
+/// what was changed.
+fn stance(ui: &mut Ui, index: usize, scene: &Scene) -> Option<Order> {
+    let group = &scene.fleet.groups[index];
+    let members = || group.members.iter().map(|&ship| &scene.fleet.ships[ship]);
+    let has_enemies = scene.fleet.has_enemies();
+    let has_radar = members().any(|ship| ship.equipment.radar.is_some());
+    let mut order = None;
+    theme::section(ui, "Sensors and defence");
+    if has_enemies {
+        let choices = [
+            (
+                false,
+                "Ask me",
+                "You decide about every intercept, and turn away from torpedoes yourself",
+            ),
+            (
+                true,
+                "Automatic",
+                "The group shoots down missiles and runs from torpedoes without asking, and \
+                 proposes targets. It still asks for permission before it attacks anybody.",
+            ),
+        ];
+        let on = theme::choice(ui, "Defence", Some(group.automatic), &choices);
+        order = on.map(|on| Order::Automatic { on });
+    }
+    if has_radar {
+        let choices = [
+            (
+                RadarMode::Active,
+                "Active",
+                "Finds ships up to the horizon and guides interceptors, but the enemy hears it \
+                 from far beyond the horizon",
+            ),
+            (
+                RadarMode::Passive,
+                "Silent",
+                "Only listens to the radars of others",
+            ),
+        ];
+        let mode = theme::choice(ui, "Radar", Some(group.radar), &choices);
+        order = order.or(mode.map(|mode| Order::Radar { mode }));
+    }
+    order = order.or(under_water(ui, group, &scene.fleet.ships));
+    if has_enemies {
+        order = order.or(chaff(ui, group, &scene.fleet.ships));
+    }
+    order
+}
+
+/// How deep the group is and how it listens.
 fn under_water(ui: &mut Ui, group: &Group, ships: &[Ship]) -> Option<Order> {
     let members = || group.members.iter().map(|&ship| &ships[ship]);
     let mut order = None;
-    if members().any(|ship| ship.hull.dive.is_some()) {
-        ui.horizontal(|ui| {
-            ui.strong("Depth");
-            for (depth, name, hint) in [
-                (
-                    Depth::Surface,
-                    "Surface",
-                    "In full view of radar and lookouts",
-                ),
-                (
-                    Depth::Periscope,
-                    "Periscope",
-                    "Only the masts show, but radar can find them from up to 9 km. Missiles can \
-                     be launched, and enemy radars are heard",
-                ),
-                (
-                    Depth::Deep,
-                    "Deep",
-                    "Only sonar can find it, and ships on the surface hear half as far. Only \
-                     torpedoes can be launched",
-                ),
-            ] {
-                let chosen = ui.selectable_label(group.depth == depth, name);
-                if chosen.on_hover_text(hint).clicked() {
-                    order = Some(Order::Dive { depth });
-                }
-            }
-        });
-    }
     let mut sonars = members().filter_map(|ship| ship.equipment.sonar.as_ref());
     if sonars.any(|sonar| sonar.active_range > 0.0) {
-        ui.horizontal(|ui| {
-            ui.strong("Sonar");
-            for (mode, name, hint) in [
-                (
-                    SonarMode::Active,
-                    "Active",
-                    "Finds submarines close by, however quiet they are, and tells exactly where \
-                     they are. Everybody hears it from far away",
-                ),
-                (
-                    SonarMode::Passive,
-                    "Passive",
-                    "Only listens. The slower the group is, the more it hears, and the longer it \
-                     follows a contact, the better it knows where that is",
-                ),
-            ] {
-                let chosen = ui.selectable_label(group.sonar == mode, name);
-                if chosen.on_hover_text(hint).clicked() {
-                    order = Some(Order::Sonar { mode });
-                }
-            }
-        });
+        let choices = [
+            (
+                SonarMode::Active,
+                "Active",
+                "Finds submarines close by, however quiet they are, and tells exactly where \
+                 they are. Everybody hears it from far away",
+            ),
+            (
+                SonarMode::Passive,
+                "Silent",
+                "Only listens. The slower the group is, the more it hears, and the longer it \
+                 follows a contact, the better it knows where that is",
+            ),
+        ];
+        let mode = theme::choice(ui, "Sonar", Some(group.sonar), &choices);
+        order = mode.map(|mode| Order::Sonar { mode });
     }
     let towed = |ship: &&Ship| ship.equipment.towed_sonar.is_some();
     let limit = members()
@@ -1014,26 +1128,79 @@ fn under_water(ui: &mut Ui, group: &Group, ships: &[Ship]) -> Option<Order> {
         .map(|sonar| sonar.max_speed)
         .reduce(f32::min);
     if let Some(limit) = limit {
-        let count = members().filter(towed).count() as f32;
-        let out = members().filter(towed).map(|ship| ship.tow).sum::<f32>() / count;
-        let state = match out {
-            0.0 => String::new(),
-            1.0 => ", in use".into(),
-            _ => format!(", {:.0}% out", out * 100.0),
-        };
-        let mut wanted = group.towing;
         let hint = format!(
             "A long cable full of microphones behind the ship. It hears submarines from much \
              further away, but the ship can't go faster than {limit:.0} knots while it is out. It \
              takes a few minutes to let it out or take it in."
         );
-        let text = format!("Towed sonar{state}");
-        let check = ui.checkbox(&mut wanted, text).on_hover_text(hint);
-        if check.changed() {
-            order = Some(Order::TowedSonar { out: wanted });
+        let choices = [(true, "Out", hint.as_str()), (false, "In", hint.as_str())];
+        let out = theme::choice(ui, "Towed", Some(group.towing), &choices);
+        order = order.or(out.map(|out| Order::TowedSonar { out }));
+        let count = members().filter(towed).count() as f32;
+        let share = members().filter(towed).map(|ship| ship.tow).sum::<f32>() / count;
+        if share > 0.0 && share < 1.0 {
+            theme::meter(ui, share, theme::ACCENT);
         }
     }
+    if members().any(|ship| ship.hull.dive.is_some()) {
+        let choices = [
+            (
+                Depth::Surface,
+                "Surface",
+                "In full view of radar and lookouts",
+            ),
+            (
+                Depth::Periscope,
+                "Periscope",
+                "Only the masts show, but radar can find them from up to 9 km. Missiles can be \
+                 launched, and enemy radars are heard",
+            ),
+            (
+                Depth::Deep,
+                "Deep",
+                "Only sonar can find it, and ships on the surface hear half as far. Only \
+                 torpedoes can be launched",
+            ),
+        ];
+        let depth = theme::choice(ui, "Depth", Some(group.depth), &choices);
+        order = order.or(depth.map(|depth| Order::Dive { depth }));
+    }
     order
+}
+
+/// The rockets that hide the group from radar.
+fn chaff(ui: &mut Ui, group: &Group, ships: &[Ship]) -> Option<Order> {
+    let members = || group.members.iter().map(|&ship| &ships[ship].equipment);
+    let loads = members().flat_map(|equipment| &equipment.mounts);
+    let mut loads = loads.flat_map(|mount| &mount.load);
+    if !loads.any(|(munition, _)| munition.role == Role::Screen) {
+        return None;
+    }
+    let rockets: u32 = members()
+        .map(|equipment| equipment.count(Role::Screen))
+        .sum();
+    let hint = "Rockets hang a curtain of chaff between the group and the nearest enemy. No radar \
+                sees through it for ten minutes, not yours either. Go silent as well, or your \
+                radar can still be heard, and sail away behind it.";
+    ui.add_enabled_ui(rockets > 0, |ui| {
+        let text = format!("Fire chaff screen ({rockets} rockets left)");
+        let screen = wide_button(ui, text).on_hover_text(hint);
+        screen.clicked().then_some(Order::ChaffScreen)
+    })
+    .inner
+}
+
+fn ships_and_weapons(ui: &mut Ui, index: usize, level: &Level, catalog: &Catalog, scene: &Scene) {
+    let members = &scene.fleet.groups[index].members;
+    let ships = || members.iter().map(|&ship| &scene.fleet.ships[ship]);
+    for ship in ships() {
+        ui.label(ship_name(level, catalog, ship.placement));
+        ship_state(ui, ship);
+        if ship.is_evading() {
+            ui.colored_label(WARNING, "Running from a torpedo");
+        }
+    }
+    egui::CollapsingHeader::new("Weapons left").show(ui, |ui| stores(ui, ships()));
 }
 
 /// Its damage, in a colour that says how bad it is.
@@ -1044,9 +1211,10 @@ fn ship_state(ui: &mut Ui, ship: &Ship) {
     } else if damage.hull < 0.98 {
         WARNING
     } else {
-        Color32::LIGHT_GREEN
+        theme::GOOD
     };
-    ui.colored_label(color, damage.describe());
+    theme::meter(ui, damage.hull, color);
+    ui.label(RichText::new(damage.describe()).color(color).small());
 }
 
 /// Everything that these ships can still fire.
@@ -1081,11 +1249,6 @@ fn weapons(ui: &mut Ui, ship: &Ship) {
             }
         }
     });
-}
-
-fn wide_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
-    let width = ui.available_width();
-    ui.add(egui::Button::new(text).min_size([width, 24.0].into()))
 }
 
 /// A line of text with a cross. Returns true if that was clicked.

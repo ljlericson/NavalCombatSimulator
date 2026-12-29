@@ -94,6 +94,20 @@ impl Battle {
             .approve(request, plan, fleet, &self.projectiles, picture)
     }
 
+    /// Without enemies nothing is reported or damaged, but what is in the air
+    /// flies on: the home screen shows missiles.
+    fn rehearse(&mut self, dt: f32, fleet: &mut Fleet, seabed: &Seabed) {
+        let (effects, random) = (&mut self.effects, &mut self.random);
+        let projectiles = &mut self.projectiles;
+        let impacts = projectiles.update(dt, fleet, seabed, &self.decoys, effects, random);
+        projectiles.close_in_defence(dt, fleet, effects, random);
+        for impact in impacts {
+            if let Impact::Ship { ship, hit, .. } = impact {
+                fleet.ships[ship].shake(&hit);
+            }
+        }
+    }
+
     /// `visibility` is in metres.
     pub fn update(
         &mut self,
@@ -111,6 +125,7 @@ impl Battle {
             &mut self.random,
         );
         if !fleet.has_enemies() {
+            self.rehearse(dt, fleet, seabed);
             return Vec::new();
         }
         let mut events = Vec::new();

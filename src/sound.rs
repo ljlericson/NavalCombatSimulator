@@ -13,7 +13,7 @@ use maudio::device::device_builder::{DeviceBuilder, DeviceBuilderOps};
 use crate::combat::fire_control::Answer;
 use crate::data::Side;
 use crate::events::GameEvent;
-use crate::music::{self, Intensity, Music};
+use crate::music::{self, Intensity, Music, MusicType};
 use crate::scene::Scene;
 use crate::settings::Graphics;
 
@@ -51,6 +51,8 @@ enum Message {
 pub struct Sound {
     /// Plays for as long as it exists.
     device: Option<(Device<f32>, Sender<Message>, Music)>,
+    /// The class of music that plays.
+    class: MusicType,
     volumes: [f32; 2],
     intensity: Intensity,
     /// Seconds since something called for music this lively.
@@ -60,12 +62,13 @@ pub struct Sound {
 }
 
 impl Sound {
-    pub fn new() -> Self {
-        let device = open_device()
+    pub fn new(mt: MusicType) -> Self {
+        let device = open_device(mt)
             .inspect_err(|e| eprintln!("warning: there will be no sound: {e}"))
             .ok();
         Self {
             device,
+            class: mt,
             volumes: [0.0; 2],
             intensity: Intensity::Low,
             calm: 0.0,
@@ -99,7 +102,14 @@ impl Sound {
             self.volumes = volumes;
             self.send(Message::Volumes(volumes));
         }
-        self.follow(elapsed, Intensity::of(scene));
+        // Behind the menus there may be missiles, but no danger.
+        self.follow(
+            elapsed,
+            match self.class {
+                MusicType::Menu => Intensity::Low,
+                MusicType::Battle => Intensity::of(scene),
+            },
+        );
         self.until_reminder -= elapsed;
         let mut alerts = scene.battle.fire.alerts.iter();
         let undecided = alerts.any(|alert| {
@@ -129,6 +139,14 @@ impl Sound {
         }
     }
 
+    /// Does nothing if this class of music is playing already.
+    pub fn play_music(&mut self, mt: MusicType) {
+        self.class = mt;
+        if let Some((.., music)) = &mut self.device {
+            music.switch_to(mt);
+        }
+    }
+
     fn play(&self, cue: Cue) {
         self.send(Message::Play(cue));
     }
@@ -141,9 +159,9 @@ impl Sound {
     }
 }
 
-fn open_device() -> MaResult<(Device<f32>, Sender<Message>, Music)> {
+fn open_device(mt: MusicType) -> MaResult<(Device<f32>, Sender<Message>, Music)> {
     let (sender, messages) = channel();
-    let (music, stream) = Music::start();
+    let (music, stream) = Music::start(mt);
     let mut mixer = Mixer::new(messages, Some(stream));
     let mut device = DeviceBuilder::playback()
         .f32()

@@ -158,6 +158,7 @@ impl DevMenu {
         command: &mut Command,
         frame_seconds: f32,
     ) -> Change {
+        command.is_editor_open = self.visible;
         if !self.visible {
             return Change::None;
         }

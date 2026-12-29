@@ -3,8 +3,9 @@
 
 // Must match `FrameUniform` in shader.rs.
 struct Frame {
-    view_proj: mat4x4f,
-    // Clip space to world space, relative to the camera's position.
+    // World space relative to the camera's position to clip space, and back. Use
+    // `to_clip` for places in the world.
+    offset_to_clip: mat4x4f,
     clip_to_offset: mat4x4f,
     camera_position: vec3f,
     // Seconds since the scene started.
@@ -26,10 +27,18 @@ struct Frame {
     // Graphics settings.
     tree_distance: f32,
     cloud_steps: f32,
+    // In pixels.
+    screen_size: vec2f,
 }
 
 @group(0) @binding(0)
 var<uniform> frame: Frame;
+
+// Taking away the camera's position first keeps this precise far away from the
+// origin. Otherwise things would jump about there.
+fn to_clip(world: vec3f) -> vec4f {
+    return frame.offset_to_clip * vec4f(world - frame.camera_position, 1.0);
+}
 
 struct ScreenVertex {
     @builtin(position) position: vec4f,

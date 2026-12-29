@@ -1,5 +1,6 @@
 //! User interface that belongs to places in the world: finding what is under
-//! the cursor, group names above the ships, and lines that show their routes.
+//! the cursor, and group names above the ships. Lines on the sea are drawn with the
+//! world instead: see `sea_lines.rs`.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke};
 use glam::{Mat4, Vec2, Vec3, Vec4};
@@ -7,6 +8,7 @@ use glam::{Mat4, Vec2, Vec3, Vec4};
 use crate::camera::Camera;
 use crate::data::Side;
 use crate::scene::{Ray, Scene};
+use crate::theme;
 
 pub const ROUTE_COLOR: Color32 = Color32::from_rgb(120, 220, 255);
 pub const OWN_COLOR: Color32 = Color32::from_rgb(110, 190, 255);
@@ -104,55 +106,6 @@ impl Viewport {
         let font = FontId::proportional(14.0);
         painter.text(at, Align2::CENTER_BOTTOM, text, font, color);
     }
-
-    /// A circle on the sea.
-    pub fn circle(&self, painter: &egui::Painter, center: Vec2, radius: f32, stroke: Stroke) {
-        const PARTS: usize = 64;
-        let point = |i: usize| {
-            let angle = std::f32::consts::TAU * i as f32 / PARTS as f32;
-            center + Vec2::from_angle(angle) * radius
-        };
-        for i in 0..PARTS {
-            self.line(painter, point(i), point(i + 1), stroke);
-        }
-    }
-
-    /// A line on the sea.
-    pub fn line(&self, painter: &egui::Painter, from: Vec2, to: Vec2, stroke: Stroke) {
-        // Cut off what is behind the camera; `w` is the distance ahead.
-        const NEAR: f32 = 1.0;
-        let clip = |p: Vec2| self.view_proj * Vec4::new(p.x, 0.0, p.y, 1.0);
-        let (mut a, mut b) = (clip(from), clip(to));
-        if a.w < NEAR && b.w < NEAR {
-            return;
-        }
-        if a.w < NEAR {
-            a = a.lerp(b, (NEAR - a.w) / (b.w - a.w));
-        } else if b.w < NEAR {
-            b = b.lerp(a, (NEAR - b.w) / (a.w - b.w));
-        }
-        painter.line_segment([self.clip_to_screen(a), self.clip_to_screen(b)], stroke);
-    }
-}
-
-/// Where every ship is going, as far as the player may know.
-pub fn draw_routes(painter: &egui::Painter, view: &Viewport, scene: &Scene) {
-    let stroke = Stroke::new(1.5, ROUTE_COLOR);
-    for (index, ship) in scene.fleet.ships.iter().enumerate() {
-        if !scene.is_own(index) {
-            continue;
-        }
-        let mut from = ship.position;
-        for &to in ship.route() {
-            view.line(painter, from, to, stroke);
-            from = to;
-        }
-        if let Some(goal) = ship.route().last()
-            && let Some(at) = view.to_screen(Vec3::new(goal.x, 0.0, goal.y))
-        {
-            painter.circle_stroke(at, 5.0, stroke);
-        }
-    }
 }
 
 /// The name of each group above its ships. Returns the one that was clicked.
@@ -190,10 +143,10 @@ pub fn group_labels(
             .constrain(false)
             .show(context, |ui| {
                 let text = egui::RichText::new(&group.name)
-                    .font(FontId::proportional(16.0))
+                    .font(theme::display(14.0))
                     .color(color);
                 let button = egui::Button::new(text)
-                    .fill(Color32::from_black_alpha(150))
+                    .fill(theme::BACK.gamma_multiply(0.75))
                     .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
                     .wrap_mode(egui::TextWrapMode::Extend);
                 ui.add(button).on_hover_text("Click to give orders")

@@ -14,6 +14,7 @@ use crate::land::{Land, LandRenderer, Terrain};
 use crate::model::Model;
 use crate::outline::Outline;
 use crate::scene::{ObjectId, Scene};
+use crate::sea_lines::{SeaLine, SeaLineRenderer};
 use crate::sea_map::SeaMap;
 use crate::settings::Graphics;
 use crate::shader::{self, FrameUniform, Layouts, ObjectUniform};
@@ -30,6 +31,7 @@ pub struct Renderer {
     sky: Sky,
     water: Water,
     sea_map: SeaMap,
+    sea_lines: SeaLineRenderer,
     effects: EffectsRenderer,
     outline: Outline,
     clouds: Clouds,
@@ -51,6 +53,7 @@ impl Renderer {
             sky: Sky::new(&gpu.device, format, &layouts),
             water: Water::new(&gpu.device, format, &layouts),
             sea_map: SeaMap::new(&gpu.device, &layouts),
+            sea_lines: SeaLineRenderer::new(&gpu.device, format, &layouts),
             effects: EffectsRenderer::new(&gpu.device, &gpu.queue, format, &layouts),
             outline: Outline::new(
                 &gpu.device,
@@ -105,6 +108,11 @@ impl Renderer {
         self.graphics = graphics.clone();
     }
 
+    /// The most pixels along a side of a texture.
+    pub fn largest_texture(&self) -> usize {
+        self.gpu.device.limits().max_texture_dimension_2d as usize
+    }
+
     pub fn resize(&mut self, width: u32, height: u32) {
         self.gpu.resize(width, height);
         self.scene_depth = scene_depth_binding(&self.gpu.device, &self.layouts, &self.gpu.depth);
@@ -115,7 +123,13 @@ impl Renderer {
 
     /// Objects in `selected` get an outline. Returns false if the window is
     /// hidden, so there is no point in drawing again until it reappears.
-    pub fn render(&mut self, scene: &Scene, selected: &[ObjectId], mut gui: GuiFrame) -> bool {
+    pub fn render(
+        &mut self,
+        scene: &Scene,
+        selected: &[ObjectId],
+        lines: &[SeaLine],
+        mut gui: GuiFrame,
+    ) -> bool {
         // Even if this frame can't be drawn, egui won't send these again.
         for (id, deltas) in &gui.textures.set {
             for delta in deltas {
@@ -123,7 +137,7 @@ impl Renderer {
                     .update_texture(&self.gpu.device, &self.gpu.queue, *id, delta);
             }
         }
-        let visible = self.render_frame(scene, selected, &gui);
+        let visible = self.render_frame(scene, selected, lines, &gui);
         for id in &gui.textures.free {
             self.gui.free_texture(id);
         }
@@ -131,7 +145,13 @@ impl Renderer {
         visible
     }
 
-    fn render_frame(&mut self, scene: &Scene, selected: &[ObjectId], gui: &GuiFrame) -> bool {
+    fn render_frame(
+        &mut self,
+        scene: &Scene,
+        selected: &[ObjectId],
+        lines: &[SeaLine],
+        gui: &GuiFrame,
+    ) -> bool {
         let frame = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -146,7 +166,7 @@ impl Renderer {
         };
 
         let view = frame.texture.create_view(&Default::default());
-        self.draw(&view, scene, selected, gui);
+        self.draw(&view, scene, selected, lines, gui);
         self.gpu.queue.present(frame);
         true
     }
@@ -156,10 +176,17 @@ impl Renderer {
         target: &wgpu::TextureView,
         scene: &Scene,
         selected: &[ObjectId],
+        lines: &[SeaLine],
         gui: &GuiFrame,
     ) {
         self.frame
-            .write(&self.gpu.queue, scene, self.gpu.aspect(), &self.graphics);
+            .write(&self.gpu.queue, scene, &self.gpu.config, &self.graphics);
+        self.sea_lines.prepare(
+            &self.gpu.device,
+            &self.gpu.queue,
+            lines,
+            scene.camera.position,
+        );
         self.objects.write(
             &self.gpu.device,
             &self.gpu.queue,
@@ -286,7 +313,7 @@ impl Renderer {
         self.sky.draw(&mut pass);
     }
 
-    /// Water, clouds and effects, blended over the finished main pass.
+    /// Water, the lines on it, clouds and effects, blended over the finished main pass.
     fn overlay_pass(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
         let targets = [overlay_target(target)];
         let mut pass = encoder.begin_render_pass(&overlay_descriptor("overlay pass", &targets));
@@ -295,6 +322,7 @@ impl Renderer {
         pass.set_bind_group(2, &self.scene_depth, &[]);
         pass.set_bind_group(3, &self.sea_map.bind_group, &[]);
         self.water.draw(&mut pass);
+        self.sea_lines.draw(&mut pass);
         self.clouds.draw(&mut pass);
         // The clouds replaced some of the bind groups.
         pass.set_bind_group(1, &self.clouds.lighting, &[]);
@@ -358,12 +386,20 @@ impl FrameBinding {
         Self { buffer, bind_group }
     }
 
-    fn write(&self, queue: &wgpu::Queue, scene: &Scene, aspect: f32, graphics: &Graphics) {
+    fn write(
+        &self,
+        queue: &wgpu::Queue,
+        scene: &Scene,
+        config: &wgpu::SurfaceConfiguration,
+        graphics: &Graphics,
+    ) {
+        let screen_size = [config.width as f32, config.height as f32];
+        let aspect = screen_size[0] / screen_size[1];
         let environment = &scene.environment;
         let camera = scene.camera.position;
         let (shadow_center, shadow_size) = environment.shadow_area(camera, SHADOW_MAP_SIZE);
         let uniform = FrameUniform {
-            view_proj: scene.camera.view_proj(aspect).to_cols_array_2d(),
+            offset_to_clip: scene.camera.offset_to_clip(aspect).to_cols_array_2d(),
             clip_to_offset: scene.camera.clip_to_offset(aspect).to_cols_array_2d(),
             camera_position: camera.to_array(),
             time: environment.time,
@@ -378,7 +414,7 @@ impl FrameBinding {
             haze_distance: environment.haze_distance,
             tree_distance: graphics.tree_distance,
             cloud_steps: graphics.cloud_steps as f32,
-            padding: [0.0; 2],
+            screen_size,
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniform));
     }

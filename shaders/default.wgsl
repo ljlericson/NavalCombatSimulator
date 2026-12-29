@@ -28,7 +28,7 @@ struct VertexOutput {
 fn vs_main(in: VertexInput) -> VertexOutput {
     var out: VertexOutput;
     let world = object.transform * vec4f(in.position, 1.0);
-    out.clip_position = frame.view_proj * world;
+    out.clip_position = to_clip(world.xyz);
     out.world_position = world.xyz;
     // Fine for rotation and uniform scale. Non-uniform scale needs a normal matrix.
     out.normal = (object.transform * vec4f(in.normal, 0.0)).xyz;

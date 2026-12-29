@@ -15,7 +15,7 @@ struct VertexOutput {
 @vertex
 fn vs_main(@location(0) position: vec3f) -> VertexOutput {
     let world = object.transform * vec4f(position, 1.0);
-    return VertexOutput(frame.view_proj * world, world.xyz);
+    return VertexOutput(to_clip(world.xyz), world.xyz);
 }
 
 @fragment

@@ -81,7 +81,7 @@ fn vs_main(@builtin(vertex_index) index: u32, particle: Particle) -> VertexOutpu
 
     var out: VertexOutput;
     let position = center + right * spot.x * (radius + extra) + up * spot.y * radius;
-    out.clip_position = frame.view_proj * vec4f(position, 1.0);
+    out.clip_position = to_clip(position);
     out.spot = spot;
     out.color = particle.color;
     out.kind = particle.kind;

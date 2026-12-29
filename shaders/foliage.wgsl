@@ -58,7 +58,7 @@ fn vs_main(
     let reach = max(min(f32(half_side) * spacing, frame.tree_distance), 1.0);
     let near = 1.0 - smoothstep(0.7, 0.97, distance(frame.camera_position, foot) / reach);
     let size = land.foliage_height * mix(0.6, 1.3, chance.w) * near;
-    let middle = frame.view_proj * vec4f(foot + vec3f(0.0, size * 0.5, 0.0), 1.0);
+    let middle = to_clip(foot + vec3f(0.0, size * 0.5, 0.0));
     let margin = middle.w + size * 3.0;
     if size <= 0.0 || middle.w < -size || abs(middle.x) > margin || abs(middle.y) > margin {
         return hidden();
@@ -81,7 +81,7 @@ fn vs_main(
 
     var out: VertexOutput;
     out.position = foot + offset;
-    out.clip_position = frame.view_proj * vec4f(out.position, 1.0);
+    out.clip_position = to_clip(out.position);
     out.normal = normalize(around + vec3f(0.0, mix(-0.3, 1.8, shape.y), 0.0));
     // Darker inside the wood, and no two plants quite alike.
     let shade = mix(0.55, 1.15, shape.y) * mix(0.75, 1.25, fract(chance.w * 13.0));

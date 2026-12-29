@@ -10,6 +10,7 @@ use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, 
 use crate::dev_menu::WARNING;
 use crate::navigation::Seabed;
 use crate::taskforce::{self, Pick, Picks, Report};
+use crate::theme;
 
 const WIDTH: f32 = 460.0;
 /// What the standard way to load a ship is called.
@@ -114,7 +115,8 @@ impl Planning {
                     ui.colored_label(WARNING, problem);
                 }
                 ui.add_enabled_ui(problem.is_none(), |ui| {
-                    let begin = egui::Button::new(RichText::new("Begin").heading());
+                    let begin = RichText::new("Begin").heading().color(egui::Color32::WHITE);
+                    let begin = egui::Button::new(begin).fill(theme::GO);
                     if ui.add_sized([ui.available_width(), 32.0], begin).clicked() {
                         start = Some(self.start(catalog, seabed));
                     }

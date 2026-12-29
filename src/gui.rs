@@ -2,6 +2,8 @@
 
 use winit::{event::WindowEvent, window::Window};
 
+use crate::theme;
+
 pub struct Gui {
     context: egui::Context,
     input: egui_winit::State,
@@ -15,15 +17,17 @@ pub struct GuiFrame {
 }
 
 impl Gui {
-    pub fn new(window: &Window) -> Self {
+    /// `largest_texture` is the most pixels along a side.
+    pub fn new(window: &Window, largest_texture: usize) -> Self {
         let context = egui::Context::default();
+        theme::apply(&context);
         let input = egui_winit::State::new(
             context.clone(),
             egui::ViewportId::ROOT,
             window,
             Some(window.scale_factor() as f32),
             None,
-            None,
+            Some(largest_texture),
         );
         Self { context, input }
     }
