@@ -42,7 +42,7 @@ pub enum Intensity {
     Low,
     /// Enemies were found.
     Medium,
-    /// Missiles are in the air.
+    /// Missiles or torpedoes are on their way.
     High,
 }
 
@@ -56,8 +56,10 @@ impl Intensity {
         }
         let mut flying = battle.projectiles.flying.iter();
         let missiles = flying.any(|missile| {
-            matches!(missile.munition.role, Role::AntiShip | Role::Interceptor)
-                && (missile.side == Side::Ally || missile.is_noticed_by(Side::Ally))
+            matches!(
+                missile.munition.role,
+                Role::AntiShip | Role::Interceptor | Role::Torpedo
+            ) && (missile.side == Side::Ally || missile.is_noticed_by(Side::Ally))
         });
         let mut contacts = battle.picture(Side::Ally).contacts.iter();
         if missiles {

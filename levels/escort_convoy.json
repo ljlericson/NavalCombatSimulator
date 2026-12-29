@@ -193,7 +193,7 @@
     ],
     "taskforce": {
       "points": 40,
-      "enemy_points": 40
+      "enemy_points": 50
     },
     "intel": "rough"
   },

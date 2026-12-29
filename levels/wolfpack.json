@@ -1,0 +1,216 @@
+{
+  "name": "Wolfpack",
+  "sea_state": 3.5,
+  "weather": {
+    "cloud_coverage": 0.6,
+    "cloud_base": 900,
+    "visibility_km": 22,
+    "sun_heading": 250,
+    "sun_elevation": 22
+  },
+  "ships": [
+    {
+      "ship": "columbia",
+      "position": [
+        2000,
+        9000
+      ],
+      "heading": 315,
+      "group": "Barracuda"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        8000,
+        -9000
+      ],
+      "heading": 250,
+      "group": "Marlin"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        36000,
+        20000
+      ],
+      "heading": 280,
+      "group": "Hunters"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        36700,
+        20800
+      ],
+      "heading": 280,
+      "group": "Hunters"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34000,
+        0
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        600
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        -600
+      ],
+      "heading": 90,
+      "group": "Red convoy"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -31000,
+        -1500
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Red escort"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -31000,
+        1500
+      ],
+      "heading": 90,
+      "group": "Red escort"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -32500,
+        3000
+      ],
+      "heading": 90,
+      "group": "Red escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -25000,
+        4000
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Red screen"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -25800,
+        4800
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Red screen"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Barracuda",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 8,
+      "orders": []
+    },
+    {
+      "name": "Marlin",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 8,
+      "orders": []
+    },
+    {
+      "name": "Hunters",
+      "side": "ally",
+      "radar": "passive",
+      "automatic": true,
+      "speed": 18,
+      "orders": []
+    },
+    {
+      "name": "Red convoy",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 15,
+      "orders": []
+    },
+    {
+      "name": "Red escort",
+      "side": "enemy",
+      "radar": "passive",
+      "towing": true,
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red screen",
+      "side": "enemy",
+      "radar": "passive",
+      "towing": true,
+      "speed": 15,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "A heavily guarded convoy is on its way to the exit. Your two frigates could never stop it, but your submarines can: slip past the escorts, sink the supply ships, and disappear.",
+    "zones": [
+      {
+        "name": "Exit",
+        "position": [
+          34000,
+          0
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "reach",
+          "zone": "Exit",
+          "share": 0.5,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 40,
+      "enemy_points": 34
+    },
+    "intel": "good"
+  },
+  "land": []
+}

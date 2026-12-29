@@ -17,6 +17,17 @@
     "range": 300000,
     "channels": 3
   },
+  "sonar": {
+    "name": "AN/SQS-53C",
+    "range": 16000,
+    "active_range": 13000
+  },
+  "towed_sonar": {
+    "name": "AN/SQR-19",
+    "range": 60000,
+    "max_speed": 16,
+    "deploy_time": 240
+  },
   "weapons": [
     {
       "mount": "mk45",
@@ -42,9 +53,10 @@
       ],
       "capacity": 29,
       "load": {
-        "sm2": 17,
+        "sm2": 13,
         "essm": 16,
-        "tomahawk": 8
+        "tomahawk": 8,
+        "asroc": 4
       }
     },
     {
@@ -149,7 +161,8 @@
       "load": {
         "sm2": 41,
         "essm": 16,
-        "tomahawk": 16
+        "tomahawk": 12,
+        "asroc": 4
       }
     },
     {
@@ -198,6 +211,18 @@
         "flare": 12,
         "chaff_rocket": 10
       }
+    },
+    {
+      "mount": "torpedo_decoy",
+      "position": [
+        0,
+        5,
+        -68
+      ],
+      "capacity": 6,
+      "load": {
+        "nixie": 6
+      }
     }
   ],
   "loadouts": [
@@ -227,6 +252,22 @@
           "sm2": 21,
           "essm": 16,
           "tomahawk": 36
+        }
+      }
+    },
+    {
+      "name": "Submarine hunter",
+      "load": {
+        "Forward VLS": {
+          "sm2": 13,
+          "essm": 16,
+          "asroc": 12
+        },
+        "Aft VLS": {
+          "sm2": 41,
+          "essm": 16,
+          "tomahawk": 4,
+          "asroc": 12
         }
       }
     }

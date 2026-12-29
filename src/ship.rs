@@ -6,8 +6,9 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::combat::damage::{Damage, Hit, SINKING_TIME};
 use crate::combat::weapons::Equipment;
-use crate::data::{ShipClass, ShipDef};
+use crate::data::{DiveDef, ShipClass, ShipDef};
 use crate::navigation::{Chart, Seabed};
+use crate::orders::Depth;
 use crate::scene::Ray;
 use crate::wake::{Pose, Wake};
 use crate::waves::Sea;
@@ -24,6 +25,15 @@ const ARRIVED: f32 = 40.0;
 pub const UNDER_KEEL: f32 = 2.0;
 /// How far ahead to look for shallow water, in seconds at the current speed.
 const LOOK_AHEAD: f32 = 25.0;
+
+/// Metres per second at which submarines dive and rise.
+const DIVE_SPEED: f32 = 1.5;
+/// Metres by which the hull has to be under water to be out of sight.
+const HIDDEN: f32 = 3.0;
+/// Metres in which waves lose most of their strength under water.
+const WAVE_REACH: f32 = 8.0;
+/// Seconds in which the noise of a launch dies away.
+const UPROAR_TIME: f32 = 40.0;
 
 /// What the transponders of cargo ships say.
 const CARGO_NAMES: [&str; 16] = [
@@ -57,6 +67,10 @@ pub struct Hull {
     /// Tonnes.
     pub displacement: f32,
     pub class: ShipClass,
+    /// Compared to a warship.
+    pub noise: f32,
+    /// Only submarines have it.
+    pub dive: Option<DiveDef>,
 }
 
 impl Hull {
@@ -69,6 +83,8 @@ impl Hull {
             turning_radius: ship.turning_radius.clamp(10.0, 3000.0),
             displacement: ship.displacement.clamp(50.0, 700_000.0),
             class: ship.class,
+            noise: ship.noise.clamp(0.0, 10.0),
+            dive: ship.dive,
         }
     }
 }
@@ -101,6 +117,19 @@ pub struct Ship {
     pub equipment: Equipment,
     /// Has it shown that it isn't the harmless fishing vessel it seemed to be?
     pub unmasked: bool,
+    /// Metres below where it floats on the surface. 0 for all but submarines.
+    pub depth: f32,
+    /// How deep it should be.
+    pub ordered_depth: Depth,
+    /// Metres per second.
+    dive_rate: f32,
+    /// How far the towed sonar is out, 0 to 1.
+    pub tow: f32,
+    pub tow_ordered: bool,
+    /// Extra noise after a launch, compared to a warship under way.
+    pub uproar: f32,
+    /// The heading on which it runs from a torpedo.
+    evading: Option<f32>,
     helm: Helm,
     motion: Motion,
     /// Metres that the bow is deeper in the water than when it lies still.
@@ -172,6 +201,13 @@ impl Ship {
             damage: Damage::default(),
             equipment: Equipment::default(),
             unmasked: false,
+            depth: 0.0,
+            ordered_depth: Depth::Surface,
+            dive_rate: 0.0,
+            tow: 0.0,
+            tow_ordered: false,
+            uproar: 0.0,
+            evading: None,
             helm: Helm::Hold,
             motion,
             bow_depth: 0.0,
@@ -197,7 +233,104 @@ impl Ship {
     /// Metres per second, in its present state.
     pub fn top_speed(&self) -> f32 {
         // Half the power still gives most of the speed.
-        self.hull.max_speed * self.damage.propulsion.cbrt() * (1.0 - self.damage.flooding * 0.6)
+        let speed = self.hull.max_speed
+            * self.damage.propulsion.cbrt()
+            * (1.0 - self.damage.flooding * 0.6);
+        match &self.equipment.towed_sonar {
+            Some(towed) if self.tow > 0.0 => speed.min(towed.max_speed * KNOT),
+            _ => speed,
+        }
+    }
+
+    /// Too deep for anybody to see more of it than its masts?
+    pub fn is_submerged(&self) -> bool {
+        self.depth > HIDDEN
+    }
+
+    /// Can missiles leave the ship, and its masts reach the air?
+    pub fn is_near_surface(&self) -> bool {
+        self.mast() > 0.5
+    }
+
+    /// Height above the sea of what stands out the most, for others to see.
+    pub fn mast(&self) -> f32 {
+        match self.hull.dive {
+            // The ends of the masts stay above water at periscope depth.
+            Some(dive) => dive.periscope + 1.5 - self.depth,
+            None => self.hull.length * 0.15,
+        }
+    }
+
+    /// Metres below the surface where it is on its own when it was told so.
+    pub fn depth_of(&self, depth: Depth) -> f32 {
+        let Some(dive) = self.hull.dive else {
+            return 0.0;
+        };
+        match depth {
+            // Water in the hull makes it too heavy to stay down safely.
+            _ if self.damage.is_out_of_action() && !self.damage.is_lost() => 0.0,
+            Depth::Surface => 0.0,
+            Depth::Periscope => dive.periscope,
+            Depth::Deep => dive.deep,
+        }
+    }
+
+    /// Be where it was ordered to be right away.
+    pub fn settle(&mut self, seabed: &Seabed) {
+        self.depth = self.depth_of(self.ordered_depth).min(self.room(seabed));
+        self.tow = f32::from(self.tow_ordered && self.equipment.towed_sonar.is_some());
+    }
+
+    /// How deep it can go without coming too close to the ground here or ahead.
+    fn room(&self, seabed: &Seabed) -> f32 {
+        if seabed.is_empty() {
+            return f32::MAX;
+        }
+        let ahead = self.speed * LOOK_AHEAD * 2.0 + self.hull.length * 0.5;
+        let ground = (0..=4)
+            .map(|part| self.position + self.forward() * ahead * part as f32 / 4.0)
+            .filter_map(|at| seabed.height(at))
+            .fold(f32::MIN, f32::max);
+        (-ground - self.hull.draught - UNDER_KEEL).max(0.0)
+    }
+
+    /// Run from something on this heading, or go on with what it was doing.
+    pub fn evade(&mut self, heading: Option<f32>) {
+        // It isn't where its route was planned from any more.
+        if self.evading.is_some()
+            && heading.is_none()
+            && let Helm::Follow(route) = &self.helm
+        {
+            self.helm = Helm::Plan(route[route.len() - 1]);
+        }
+        self.evading = heading;
+    }
+
+    pub fn is_evading(&self) -> bool {
+        self.evading.is_some()
+    }
+
+    /// Dive, rise, and let the towed sonar out or in.
+    fn work_gear(&mut self, dt: f32, seabed: &Seabed) {
+        self.uproar *= (-dt / UPROAR_TIME).exp();
+        let time = self.equipment.towed_sonar.as_ref().map(|t| t.deploy_time);
+        if let Some(time) = time {
+            let step = dt / time.max(1.0);
+            let step = if self.tow_ordered { step } else { -step };
+            self.tow = (self.tow + step).clamp(0.0, 1.0);
+        }
+        if self.hull.dive.is_none() || self.damage.is_lost() {
+            return;
+        }
+        let wanted = self.depth_of(self.ordered_depth).min(self.room(seabed));
+        let rate = ((wanted - self.depth) * 0.1).clamp(-DIVE_SPEED, DIVE_SPEED);
+        self.dive_rate += (rate - self.dive_rate) * (dt * 0.5).min(1.0);
+        self.depth = (self.depth + self.dive_rate * dt).max(0.0);
+    }
+
+    /// Share of the movement of the waves that reaches down to it.
+    fn swell(&self) -> f32 {
+        (-self.depth / WAVE_REACH).exp()
     }
 
     /// Gone below the surface for good?
@@ -245,12 +378,14 @@ impl Ship {
         Pose {
             position: self.position,
             forward: self.forward(),
-            speed: self.speed,
+            // Below the surface, nothing of it reaches the top.
+            speed: self.speed * (1.0 - self.depth / 6.0).clamp(0.0, 1.0),
             length: self.hull.length,
             beam: self.hull.beam,
             draught: self.hull.draught,
             // It disappears together with the ship.
-            afloat: 1.0 - (self.damage.sinking.unwrap_or(0.0) / SINKING_TIME * 2.0).min(1.0),
+            afloat: (1.0 - (self.damage.sinking.unwrap_or(0.0) / SINKING_TIME * 2.0).min(1.0))
+                * (1.0 - self.depth / 6.0).clamp(0.0, 1.0),
             bow_depth: self.bow_depth,
         }
     }
@@ -326,9 +461,13 @@ impl Ship {
 
         let mut track = self.track();
         let (heading, mut speed) = match &self.helm {
+            _ if self.evading.is_some() && !self.damage.is_lost() => {
+                (self.evading.unwrap_or(track.heading), self.top_speed())
+            }
             Helm::Follow(route) => self.wanted(&track, route, self.detour),
             _ => (track.heading, 0.0),
         };
+        self.work_gear(dt, seabed);
         let look_ahead = self.speed * LOOK_AHEAD + self.hull.length * 0.5;
         if speed > 0.0
             && !is_clear(
@@ -351,7 +490,7 @@ impl Ship {
         let next = self.position + self.forward() * self.speed * dt;
         let ground = |at: Vec2| seabed.height(at).unwrap_or(f32::MIN);
         let bow = |at: Vec2| ground(at + self.forward() * self.hull.length * 0.5);
-        if bow(next) > -self.hull.draught && bow(next) > bow(self.position) {
+        if bow(next) > -(self.hull.draught + self.depth) && bow(next) > bow(self.position) {
             self.speed = 0.0;
             // Something pushed the ship off its route.
             if let Helm::Follow(route) = &self.helm
@@ -405,7 +544,7 @@ impl Ship {
         let under = self.damage.sinking.unwrap_or(0.0) / SINKING_TIME;
         let sunk = self.hull.draught * self.damage.flooding * 0.35
             + self.hull.length * 0.3 * under * under;
-        let height = self.motion.heave.value - sunk;
+        let height = self.motion.heave.value * self.swell() - sunk - self.depth;
         Vec3::new(self.position.x, height, self.position.y)
     }
 
@@ -427,7 +566,10 @@ impl Ship {
         };
         let boxes = [
             hit(length * 0.07, length * 0.5),
-            hit(length * 0.2, length * 0.22),
+            match self.hull.dive {
+                Some(dive) => hit(dive.periscope, 25.0),
+                None => hit(length * 0.2, length * 0.22),
+            },
         ];
         boxes.into_iter().flatten().reduce(f32::min)
     }
@@ -435,9 +577,12 @@ impl Ship {
     /// Turns a ship that points north and lies level into its current attitude.
     pub fn world_rotation(&self) -> Quat {
         let under = self.damage.sinking.unwrap_or(0.0) / SINKING_TIME;
-        let roll = self.motion.roll.value - self.damage.list * (1.0 + under);
+        let swell = self.swell();
+        // Submarines point where they go.
+        let trim = (-self.dive_rate / self.speed.max(4.0)).clamp(-0.2, 0.2);
+        let roll = self.motion.roll.value * swell - self.damage.list * (1.0 + under);
         Quat::from_rotation_y(-self.heading)
-            * Quat::from_rotation_x(self.motion.pitch.value + under * 0.35)
+            * Quat::from_rotation_x(self.motion.pitch.value * swell + trim + under * 0.35)
             * Quat::from_rotation_z(roll)
     }
 }
@@ -578,6 +723,8 @@ mod tests {
             turning_radius: 250.0,
             displacement: 8000.0,
             class: ShipClass::Warship,
+            noise: 1.0,
+            dive: None,
         }
     }
 

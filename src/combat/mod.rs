@@ -9,7 +9,10 @@ pub mod projectiles;
 pub mod random;
 pub mod scenario;
 pub mod sensors;
+pub mod sonar;
+mod submarines;
 pub mod traffic;
+pub mod watch;
 pub mod weapons;
 
 use glam::Vec3;
@@ -23,6 +26,7 @@ use crate::combat::random::Random;
 use crate::combat::scenario::{BattleDef, Scenario};
 use crate::combat::sensors::{Picture, Standing};
 use crate::combat::traffic::Traffic;
+use crate::combat::watch::Watch;
 use crate::combat::weapons::Role;
 use crate::data::Side;
 use crate::effects::Effects;
@@ -43,6 +47,7 @@ pub struct Battle {
     pub scenario: Scenario,
     commander: Commander,
     traffic: Traffic,
+    watch: Watch,
     /// The side that hit each ship last, if any.
     culprits: Vec<Option<Side>>,
     random: Random,
@@ -70,6 +75,7 @@ impl Battle {
             effects: Effects::default(),
             scenario: Scenario::new(rules, fleet),
             commander: Commander::new(Side::Enemy),
+            watch: Watch::default(),
             random,
             until_look: 0.0,
             announced: 0,
@@ -162,6 +168,12 @@ impl Battle {
         for (side, text) in orders {
             report(side, text);
         }
+        let answers =
+            self.watch
+                .update(dt, fleet, &self.pictures, &mut self.fire, &self.projectiles);
+        for (side, text) in answers {
+            report(side, text);
+        }
         self.commander.update(
             dt,
             fleet,
@@ -213,7 +225,9 @@ impl Battle {
                     self.culprits[index] = Some(by);
                     let ship = &mut fleet.ships[index];
                     ship.shake(&hit);
-                    let displacement = ship.hull.displacement;
+                    // The pressure does the rest to a submarine.
+                    let pressure = if ship.is_submerged() { 0.25 } else { 1.0 };
+                    let displacement = ship.hull.displacement * pressure;
                     let mounts = &mut ship.equipment.mounts;
                     ship.damage
                         .hit(&hit, displacement, mounts, &mut self.random);
@@ -242,7 +256,7 @@ impl Battle {
                 .damage
                 .sinking
                 .is_some_and(|time| time > SINKING_TIME * 0.7);
-            if burning && !under && self.random.chance(dt * 10.0) {
+            if burning && !under && !ship.is_submerged() && self.random.chance(dt * 10.0) {
                 // It burns in two places, so that the smoke of each hangs together.
                 let place = if self.random.chance(0.65) {
                     0.08
@@ -291,6 +305,9 @@ impl Battle {
             events.push(GameEvent::MissileWarning(Warning {
                 missiles: seen.len() as u32 - torpedoes,
                 torpedoes,
+                handled: seen
+                    .iter()
+                    .all(|p| fleet.is_covered(Side::Ally, p.flat(), p.is_torpedo())),
                 launch: seen.iter().any(|p| p.is_boosting()),
             }));
         }
@@ -315,7 +332,7 @@ pub mod tests {
 
     use super::*;
     use crate::combat::fire_control::Answer;
-    use crate::data::Catalog;
+    use crate::data::{Catalog, ShipClass};
     use crate::fleet::{Group, When};
     use crate::orders::Order;
     use crate::ship::{Hull, Ship};
@@ -348,6 +365,19 @@ pub mod tests {
         ];
         groups[1].side = Side::Enemy;
         Fleet::new(ships, groups)
+    }
+
+    /// A destroyer against a submarine of the enemy, which is deep.
+    pub fn hunt(distance: f32) -> Fleet {
+        let mut fleet = duel(distance);
+        let catalog = Catalog::load().0;
+        let definition = &catalog.ships["columbia"];
+        let place = Vec2::new(distance, 0.0);
+        let mut submarine = Ship::new(Hull::new(definition), 1, place, 0.0, &CALM);
+        submarine.equipment = catalog.arsenal.equip(definition, None).unwrap();
+        fleet.ships[1] = submarine;
+        fleet.settle(&Seabed::default());
+        fleet
     }
 
     /// One against one.
@@ -641,5 +671,111 @@ pub mod tests {
         let convoy = game.fleet.ships[0].position;
         assert!(convoy.y > 5000.0, "on its way to the exit: {convoy}");
         assert!(convoy.distance(game.fleet.ships[1].position) < 3500.0);
+    }
+
+    fn swap_sides(fleet: &mut Fleet) {
+        fleet.groups[0].side = Side::Enemy;
+        fleet.groups[1].side = Side::Ally;
+    }
+
+    #[test]
+    fn deep_submarines_are_only_found_by_sonar() {
+        let mut game = Game::new(hunt(6000.0), 1);
+        order(&mut game.fleet, 0, "radar active");
+        game.run(5.0);
+        assert!(game.battle.picture(Side::Ally).contacts.is_empty());
+        order(&mut game.fleet, 0, "sonar active");
+        game.run(5.0);
+        let contacts = &game.battle.picture(Side::Ally).contacts;
+        assert_eq!(contacts[0].class, Some(ShipClass::Submarine));
+        assert!(contacts[0].error < 200.0);
+        // It heard that too.
+        assert_eq!(game.battle.picture(Side::Enemy).contacts.len(), 1);
+    }
+
+    #[test]
+    fn a_towed_sonar_takes_time_and_slows_the_ship_down() {
+        let mut game = Game::new(hunt(7000.0), 1);
+        let speed = game.fleet.ships[0].top_speed();
+        game.run(100.0);
+        assert!(game.battle.picture(Side::Ally).contacts.is_empty());
+        order(&mut game.fleet, 0, "deploy towed sonar");
+        game.run(250.0);
+        assert!(game.fleet.ships[0].top_speed() < speed * 0.7);
+        let first = game.battle.picture(Side::Ally).contacts[0].error;
+        game.run(300.0);
+        let later = game.battle.picture(Side::Ally).contacts[0].error;
+        assert!(later < first * 0.6, "{first} {later}");
+    }
+
+    #[test]
+    fn rockets_carry_torpedoes_to_a_submarine() {
+        let mut sunk = 0;
+        for seed in 1..=6 {
+            let mut game = Game::new(hunt(6000.0), seed);
+            game.fleet.ships[1].equipment.mounts.clear();
+            order(&mut game.fleet, 0, "sonar active");
+            game.run(5.0);
+            order(&mut game.fleet, 0, "attack contact 1");
+            game.run(1.0);
+            let request = game.ask().expect("asks for permission");
+            assert_eq!(request.options[0].munition.id, "asroc");
+            let mut plan = request.options[0].clone();
+            plan.count = 4;
+            game.battle.approve(request.id, &plan, &mut game.fleet);
+            game.run(400.0);
+            sunk += u32::from(game.fleet.ships[1].damage.is_out_of_action());
+        }
+        assert!(sunk >= 3, "{sunk} of 6");
+    }
+
+    #[test]
+    fn submarines_fire_torpedoes_when_deep_and_missiles_when_not() {
+        let mut fleet = hunt(10_000.0);
+        swap_sides(&mut fleet);
+        fleet.ships[0].equipment.mounts.clear();
+        let mut game = Game::new(fleet, 1);
+        game.fleet.ships[0].speed = 8.0;
+        order(&mut game.fleet, 0, "move 30 km north");
+        game.run(400.0);
+        order(&mut game.fleet, 1, "attack contact 1");
+        game.run(1.0);
+        let request = game.ask().expect("asks for permission");
+        let has = |request: &fire_control::Request, munition: &str| {
+            let mut options = request.options.iter();
+            options.any(|plan| plan.munition.id == munition)
+        };
+        assert_eq!(request.options[0].munition.id, "mk48");
+        assert!(!has(&request, "sub_harpoon"));
+        game.battle.fire.refuse(request.id, &mut game.fleet);
+        order(&mut game.fleet, 1, "periscope depth");
+        game.run(200.0);
+        order(&mut game.fleet, 1, "attack contact 1");
+        game.run(1.0);
+        let request = game.ask().expect("asks for permission");
+        assert!(has(&request, "sub_harpoon"));
+        let mut plan = request.options[0].clone();
+        plan.count = 4;
+        game.battle.approve(request.id, &plan, &mut game.fleet);
+        game.run(1300.0);
+        assert!(game.fleet.ships[0].damage.is_out_of_action());
+    }
+
+    #[test]
+    fn enemy_submarines_come_closer_and_attack() {
+        let mut attacked = 0;
+        for seed in 1..=4 {
+            let mut game = Game::new(hunt(35_000.0), seed);
+            order(&mut game.fleet, 0, "radar active");
+            order(&mut game.fleet, 0, "move 30 km 60");
+            for _ in 0..2 * 3600 {
+                game.run(1.0);
+                if game.rounds(1, "mk48") < 24 {
+                    attacked += 1;
+                    break;
+                }
+            }
+        }
+        assert!(attacked >= 3, "{attacked} of 4");
     }
 }

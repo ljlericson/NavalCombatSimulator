@@ -43,6 +43,22 @@ pub enum Order {
     Radar {
         mode: RadarMode,
     },
+    /// Send out sound, or only listen.
+    Sonar {
+        mode: SonarMode,
+    },
+    /// Let the towed sonars out, or take them in.
+    TowedSonar {
+        out: bool,
+    },
+    /// For submarines.
+    Dive {
+        depth: Depth,
+    },
+    /// Let the group defend itself without asking, and propose targets.
+    Automatic {
+        on: bool,
+    },
     /// Stay around another group, by its index.
     Escort {
         group: usize,
@@ -61,6 +77,33 @@ pub enum RadarMode {
     Passive,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SonarMode {
+    /// Finds submarines however quiet they are, but everybody hears it.
+    Active,
+    #[default]
+    Passive,
+}
+
+/// How deep submarines go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Depth {
+    Surface,
+    /// Deep enough to hide everything but the masts, which can be seen from
+    /// close by. Missiles can be launched, and the radars of others are heard.
+    Periscope,
+    /// Hidden from everything but sonar, and hard to hear even for that.
+    #[default]
+    Deep,
+}
+
+impl Depth {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Who carries out an order. Each department works through its own orders, so a
 /// group can do one thing while its ships are still on their way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,7 +114,7 @@ pub enum Department {
 }
 
 /// For whoever writes a level.
-const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, escort group 2, chaff screen";
+const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, sonar active, deploy towed sonar, dive deep, periscope depth, surface, automatic on, escort group 2, chaff screen";
 
 const DIRECTIONS: [(&str, &str); 8] = [
     ("north", "n"),
@@ -91,9 +134,15 @@ impl Order {
             | Order::MoveTo { .. }
             | Order::SetSpeed { .. }
             | Order::Stop
+            | Order::Dive { .. }
             | Order::Escort { .. } => Department::Helm,
-            Order::Attack { .. } | Order::CeaseFire | Order::ChaffScreen => Department::Weapons,
-            Order::Radar { .. } => Department::Sensors,
+            Order::Attack { .. }
+            | Order::CeaseFire
+            | Order::Automatic { .. }
+            | Order::ChaffScreen => Department::Weapons,
+            Order::Radar { .. } | Order::Sonar { .. } | Order::TowedSonar { .. } => {
+                Department::Sensors
+            }
         }
     }
 
@@ -101,7 +150,14 @@ impl Order {
     pub fn is_instant(&self) -> bool {
         matches!(
             self,
-            Order::SetSpeed { .. } | Order::CeaseFire | Order::Radar { .. } | Order::ChaffScreen
+            Order::SetSpeed { .. }
+                | Order::CeaseFire
+                | Order::Radar { .. }
+                | Order::Sonar { .. }
+                | Order::TowedSonar { .. }
+                | Order::Dive { .. }
+                | Order::Automatic { .. }
+                | Order::ChaffScreen
         )
     }
 }
@@ -137,6 +193,19 @@ impl fmt::Display for Order {
                 RadarMode::Active => write!(f, "radar active"),
                 RadarMode::Passive => write!(f, "radar passive"),
             },
+            Order::Sonar { mode } => match mode {
+                SonarMode::Active => write!(f, "sonar active"),
+                SonarMode::Passive => write!(f, "sonar passive"),
+            },
+            Order::TowedSonar { out: true } => write!(f, "deploy towed sonar"),
+            Order::TowedSonar { out: false } => write!(f, "recover towed sonar"),
+            Order::Dive { depth } => match depth {
+                Depth::Surface => write!(f, "surface"),
+                Depth::Periscope => write!(f, "periscope depth"),
+                Depth::Deep => write!(f, "dive deep"),
+            },
+            Order::Automatic { on: true } => write!(f, "automatic on"),
+            Order::Automatic { on: false } => write!(f, "automatic off"),
             Order::Escort { group } => write!(f, "escort group {}", group + 1),
             Order::ChaffScreen => write!(f, "chaff screen"),
         }
@@ -165,6 +234,23 @@ impl FromStr for Order {
             ["radar", "passive" | "off" | "silent"] | ["go", "silent"] => Ok(Order::Radar {
                 mode: RadarMode::Passive,
             }),
+            ["sonar", "active" | "on"] => Ok(Order::Sonar {
+                mode: SonarMode::Active,
+            }),
+            ["sonar", "passive" | "off" | "silent"] => Ok(Order::Sonar {
+                mode: SonarMode::Passive,
+            }),
+            ["deploy", "towed", "sonar"] => Ok(Order::TowedSonar { out: true }),
+            ["recover", "towed", "sonar"] => Ok(Order::TowedSonar { out: false }),
+            ["surface"] => Ok(Order::Dive {
+                depth: Depth::Surface,
+            }),
+            ["periscope", "depth"] => Ok(Order::Dive {
+                depth: Depth::Periscope,
+            }),
+            ["dive"] | ["dive", "deep"] => Ok(Order::Dive { depth: Depth::Deep }),
+            ["automatic", "on"] => Ok(Order::Automatic { on: true }),
+            ["automatic", "off"] => Ok(Order::Automatic { on: false }),
             ["escort" | "protect", number] | ["escort" | "protect", "group", number] => {
                 let number: usize = number.parse().unwrap_or(0);
                 ensure!(
@@ -315,6 +401,15 @@ mod tests {
             "cease fire",
             "radar active",
             "radar passive",
+            "sonar active",
+            "sonar passive",
+            "deploy towed sonar",
+            "recover towed sonar",
+            "surface",
+            "periscope depth",
+            "dive deep",
+            "automatic on",
+            "automatic off",
             "escort group 3",
             "chaff screen",
         ] {

@@ -6,6 +6,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, TextureHandle, Ve
 use glam::Vec2;
 
 use crate::combat::sensors::{self, Contact, Source};
+use crate::combat::sonar;
 use crate::combat_ui::{contact_color, merchant_color};
 use crate::command::Command;
 use crate::data::{Level, Side};
@@ -35,6 +36,7 @@ const BACKGROUND: Color32 = Color32::from_rgb(6, 18, 20);
 const LINES: Color32 = Color32::from_rgb(38, 78, 74);
 const INTEL_COLOR: Color32 = Color32::from_rgb(230, 150, 90);
 const CHAFF_COLOR: Color32 = Color32::from_rgb(200, 215, 225);
+const SONAR_COLOR: Color32 = Color32::from_rgb(90, 130, 230);
 const WORDS: Color32 = Color32::from_rgb(110, 160, 150);
 
 pub struct RadarScope {
@@ -196,6 +198,11 @@ impl RadarScope {
             .and_then(|g| scene.fleet.groups.get(g));
         for &index in group.iter().flat_map(|group| &group.members) {
             let ship = &scene.fleet.ships[index];
+            let reach = sonar::reach(ship);
+            if scene.is_own(index) && reach > 0.0 {
+                let stroke = Stroke::new(1.0, SONAR_COLOR.gamma_multiply(0.6));
+                painter.circle_stroke(map.to_screen(ship.position), reach / map.scale, stroke);
+            }
             if scene.is_own(index) && scene.fleet.radar_on(index) {
                 let (seen, heard) = sensors::radar_reach(ship);
                 let at = map.to_screen(ship.position);
@@ -431,7 +438,8 @@ fn contact_mark(painter: &egui::Painter, map: Map, contact: &Contact, color: Col
     leader(painter, map, contact.position, contact.velocity, color);
     let corners = [(0.0, -6.0), (6.0, 0.0), (0.0, 6.0), (-6.0, 0.0)];
     let corners: Vec<Pos2> = corners.map(|(x, y)| at + Size::new(x, y)).into();
-    let certain = contact.source != Source::Passive && contact.age < 5.0;
+    let is_rough = matches!(contact.source, Source::Passive | Source::Sonar);
+    let certain = !is_rough && contact.age < 5.0;
     painter.add(if certain {
         egui::Shape::convex_polygon(corners, color, Stroke::NONE)
     } else {

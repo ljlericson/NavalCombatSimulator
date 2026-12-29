@@ -218,6 +218,9 @@ impl BattleUi {
                 let place = place.unwrap_or_default();
                 let text = format!("{}: attack contact {contact}, {place}", group.name);
                 ui.strong(text);
+                if group.automatic {
+                    ui.weak("Proposed by the group");
+                }
                 if let Some(doubt) = picture.contact(*contact).and_then(|c| doubt(c, scene)) {
                     ui.colored_label(WARNING, doubt);
                 }
@@ -463,6 +466,23 @@ pub fn draw_marks(
         }
     }
 
+    // Nobody could find their own submarines otherwise.
+    for (index, ship) in scene.fleet.ships.iter().enumerate() {
+        if ship.damage.is_lost() || !ship.is_submerged() || !scene.is_own(index) {
+            continue;
+        }
+        if let Some(at) = view.mark(ship.position) {
+            let is_enemy = scene.fleet.side_of(index) == Some(Side::Enemy);
+            let color = if is_enemy { ENEMY_COLOR } else { OWN_COLOR };
+            painter.circle_stroke(at, 5.0, Stroke::new(1.5, color));
+            name(
+                at,
+                format!("{}, {:.0} m deep", ship.name(), ship.depth),
+                color,
+            );
+        }
+    }
+
     for contact in &scene.battle.picture(Side::Ally).contacts {
         let is_selected = selected == Some(contact.id);
         let color = if is_selected {
@@ -503,7 +523,8 @@ pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
     let way = describe_way(contact.position - from);
     let how = match contact.source {
         _ if contact.age > 30.0 => format!("{:.0} min ago", (contact.age / 60.0).ceil()),
-        Source::Passive => "heard".into(),
+        Source::Passive => "radar heard".into(),
+        Source::Sonar => "on sonar".into(),
         Source::Visual => "in sight".into(),
         Source::Radar => "on radar".into(),
         Source::Transponder => "transponder".into(),
@@ -522,6 +543,7 @@ fn kind(contact: &Contact) -> &'static str {
     match contact.class {
         Some(ShipClass::Supply) => "Supply ship",
         Some(ShipClass::Warship) => "Warship",
+        Some(ShipClass::Submarine) => "Submarine",
         Some(ShipClass::Cargo) => "Cargo ship",
         Some(ShipClass::Fishing) if contact.standing == Standing::Hostile => "Raider",
         Some(ShipClass::Fishing) => "Fishing vessel",
@@ -578,19 +600,20 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
     if missiles.is_empty() && torpedoes.is_empty() {
         return top - 8.0;
     }
-    let own: Vec<Vec2> = (0..scene.fleet.ships.len())
-        .filter(|&ship| scene.fleet.side_of(ship) == Some(Side::Ally))
-        .map(|ship| scene.fleet.ships[ship].position)
+    let own: Vec<(&str, Vec2)> = (scene.fleet.groups.iter())
+        .filter(|group| group.side == Side::Ally)
+        .flat_map(|group| group.members.iter().map(move |&ship| (group, ship)))
+        .map(|(group, ship)| (group.name.as_str(), scene.fleet.ships[ship].position))
         .collect();
     // From the ship that is closest to it.
-    let way = |from: Vec2| {
-        let ways = own.iter().map(|ship| from - *ship);
-        ways.min_by(|a, b| a.length().total_cmp(&b.length()))
-    };
     let closest = |coming: &[&Projectile]| {
-        let ways = coming.iter().filter_map(|c| way(c.flat()));
-        let way = ways.min_by(|a, b| a.length().total_cmp(&b.length()));
-        way.map_or(String::new(), describe_way)
+        let places = coming.iter().map(|c| c.flat());
+        let ways =
+            places.flat_map(|place| own.iter().map(move |(name, ship)| (name, place - *ship)));
+        let way = ways.min_by(|(_, a), (_, b)| a.length().total_cmp(&b.length()));
+        way.map_or(String::new(), |(name, way)| {
+            format!("{} from {name}", describe_way(way))
+        })
     };
 
     let mut lines = Vec::new();
@@ -657,6 +680,17 @@ fn show_warning(context: &egui::Context, top: f32, scene: &mut Scene) -> f32 {
                         }
                     });
                 }
+                if !torpedoes.is_empty() {
+                    let mut places = torpedoes.iter().map(|torpedo| torpedo.flat());
+                    let is_covered = |place: Vec2| scene.fleet.is_covered(Side::Ally, place, true);
+                    ui.weak(match places.all(is_covered) {
+                        true => "Ships run from them, and use noisemakers",
+                        false => {
+                            "Turn away and go as fast as you can. Groups on automatic do that \
+                             by themselves."
+                        }
+                    });
+                }
                 if unanswered > 0 && title != "INTERCEPT UNDER WAY" {
                     ui.weak(format!(
                         "{unanswered} out of reach of our interceptors, or aimed at nobody"
@@ -683,6 +717,10 @@ fn show_alert(ui: &mut Ui, alert: &Alert, scene: &Scene) -> Option<Answer> {
         "{name} can stop {count} {what}, {:.0} s to impact",
         alert.time_left
     ));
+    if scene.fleet.groups[alert.group].automatic {
+        ui.label("Defending itself");
+        return None;
+    }
     let mut answer = None;
     ui.horizontal(|ui| {
         let size = [REQUEST_WIDTH * 0.5 - 6.0, 28.0];

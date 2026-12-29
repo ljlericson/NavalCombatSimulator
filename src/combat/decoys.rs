@@ -1,4 +1,4 @@
-//! Chaff and flares. Decoys are the last chance against a missile that got
+//! Chaff, flares and noisemakers. Decoys are the last chance against a missile that got
 //! through: like CIWS, ships fire them by themselves. Chaff screens are ordered,
 //! and hang between the group and the enemy: no radar sees through one, from
 //! either side, which gives a group the time to get away.
@@ -18,6 +18,8 @@ use crate::fleet::Fleet;
 
 /// Seconds between salvos of decoys from one ship.
 const SALVO_INTERVAL: f32 = 10.0;
+/// The same for noisemakers against torpedoes, which take longer to work.
+const NOISE_INTERVAL: f32 = 40.0;
 /// Rounds of chaff and of flares in each salvo.
 const SALVO: u32 = 2;
 /// Metres from the ship at which decoys bloom.
@@ -52,6 +54,7 @@ pub struct Decoys {
     pub clouds: Vec<Cloud>,
     /// Seconds until each ship can fire decoys again.
     reload: Vec<f32>,
+    noise_reload: Vec<f32>,
 }
 
 impl Cloud {
@@ -137,7 +140,8 @@ impl Decoys {
         reports: &mut Vec<(Side, String)>,
     ) {
         self.reload.resize(fleet.ships.len(), 0.0);
-        for reload in &mut self.reload {
+        self.noise_reload.resize(fleet.ships.len(), 0.0);
+        for reload in self.reload.iter_mut().chain(&mut self.noise_reload) {
             *reload = (*reload - dt).max(0.0);
         }
         // Ships under attack, each of them once.
@@ -148,6 +152,7 @@ impl Decoys {
             let Some(side) = fleet.side_of(index) else {
                 continue;
             };
+            self.mislead_torpedoes(index, side, fleet, projectiles, effects, random, reports);
             let ship = &mut fleet.ships[index];
             if self.reload[index] > 0.0 || ship.damage.is_lost() {
                 continue;
@@ -158,12 +163,13 @@ impl Decoys {
             let range = stores
                 .iter()
                 .filter(|(munition, _)| munition.role == Role::Decoy)
+                .filter(|(munition, _)| munition.seeker != Seeker::Sound)
                 .map(|(munition, _)| munition.range)
                 .fold(0.0, f32::max);
             let mut incoming: Vec<_> = projectiles
                 .flying
                 .iter_mut()
-                .filter(|p| p.prey() == Some(index) && p.is_noticed_by(side))
+                .filter(|p| !p.is_torpedo() && p.prey() == Some(index) && p.is_noticed_by(side))
                 .filter(|p| p.flat().distance(place) < range)
                 .collect();
             let Some(first) = incoming.first() else {
@@ -198,6 +204,7 @@ impl Decoys {
                     Seeker::Radar => chaff,
                     Seeker::Infrared => flares,
                     Seeker::Both => chaff * flares,
+                    Seeker::Sound => 0.0,
                 };
                 if random.chance(chance) {
                     missile.lure(decoy);
@@ -208,6 +215,58 @@ impl Decoys {
                 let what = if lured == 1 { "a missile" } else { "missiles" };
                 reports.push((side, format!("{}: decoys lured {what} away", ship.name())));
             }
+        }
+    }
+
+    /// Put something into the water that sounds more like a ship than the ship.
+    #[allow(clippy::too_many_arguments, reason = "all of it is needed")]
+    fn mislead_torpedoes(
+        &mut self,
+        index: usize,
+        side: Side,
+        fleet: &mut Fleet,
+        projectiles: &mut Projectiles,
+        effects: &mut Effects,
+        random: &mut Random,
+        reports: &mut Vec<(Side, String)>,
+    ) {
+        let ship = &mut fleet.ships[index];
+        if self.noise_reload[index] > 0.0 || ship.damage.is_lost() {
+            return;
+        }
+        let stores = ship.equipment.stores();
+        let noisemaker = stores
+            .iter()
+            .find(|(m, _)| m.role == Role::Decoy && m.seeker == Seeker::Sound);
+        let Some((noisemaker, _)) = noisemaker else {
+            return;
+        };
+        let place = ship.position;
+        let mut incoming: Vec<_> = projectiles
+            .flying
+            .iter_mut()
+            .filter(|p| p.is_torpedo() && p.prey() == Some(index) && p.is_noticed_by(side))
+            .filter(|p| p.flat().distance(place) < noisemaker.range)
+            .collect();
+        if incoming.is_empty() || ship.equipment.take(Role::Decoy, Seeker::Sound, 1).is_none() {
+            return;
+        }
+        self.noise_reload[index] = NOISE_INTERVAL;
+        let decoy = place - ship.forward() * (ship.hull.length * 0.5 + DECOY_DISTANCE);
+        if !ship.is_submerged() {
+            effects.bubbles(Vec3::new(decoy.x, 0.3, decoy.y));
+        }
+        let mut lured = 0;
+        for torpedo in &mut incoming {
+            if random.chance(noisemaker.hit_chance) {
+                torpedo.lure(decoy);
+                lured += 1;
+            }
+        }
+        if lured > 0 {
+            let what = if lured == 1 { "a torpedo" } else { "torpedoes" };
+            let text = format!("{}: noisemaker lured {what} away", ship.name());
+            reports.push((side, text));
         }
     }
 

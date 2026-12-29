@@ -1,0 +1,189 @@
+{
+  "name": "Type 26 frigate",
+  "model": "../../models/T26_frigate/scene.gltf",
+  "model_heading": 180,
+  "scale": 9.9,
+  "model_offset": [
+    1.9,
+    11.4,
+    0
+  ],
+  "draught": 7.0,
+  "length": 149,
+  "beam": 20,
+  "max_speed": 28,
+  "turning_radius": 280,
+  "displacement": 6900,
+  "class": "warship",
+  "cost": 7,
+  "noise": 0.7,
+  "radar": {
+    "name": "Artisan 3D",
+    "height": 28,
+    "range": 200000,
+    "channels": 4
+  },
+  "sonar": {
+    "name": "Sonar 2150",
+    "range": 18000,
+    "active_range": 13000
+  },
+  "towed_sonar": {
+    "name": "Sonar 2087",
+    "range": 65000,
+    "max_speed": 18,
+    "deploy_time": 200
+  },
+  "weapons": [
+    {
+      "mount": "mk45",
+      "position": [
+        0,
+        9,
+        53
+      ],
+      "facing": 0,
+      "arc": 300,
+      "capacity": 600,
+      "load": {
+        "5in": 600
+      }
+    },
+    {
+      "mount": "sea_ceptor_vls",
+      "name": "Sea Ceptor VLS",
+      "position": [
+        0,
+        10,
+        43
+      ],
+      "capacity": 48,
+      "load": {
+        "camm": 48
+      }
+    },
+    {
+      "mount": "mk41",
+      "name": "Mk 41 VLS",
+      "position": [
+        0,
+        10,
+        40
+      ],
+      "capacity": 24,
+      "load": {
+        "tomahawk": 12,
+        "asroc": 12
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Port CIWS",
+      "position": [
+        -7,
+        14,
+        -5
+      ],
+      "facing": 270,
+      "arc": 200,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Starboard CIWS",
+      "position": [
+        7,
+        14,
+        -5
+      ],
+      "facing": 90,
+      "arc": 200,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Port torpedo tubes",
+      "position": [
+        -8,
+        7,
+        -20
+      ],
+      "facing": 270,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Starboard torpedo tubes",
+      "position": [
+        8,
+        7,
+        -20
+      ],
+      "facing": 90,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Decoy launchers",
+      "position": [
+        0,
+        12,
+        8
+      ],
+      "facing": 0,
+      "arc": 360,
+      "capacity": 72,
+      "load": {
+        "chaff": 32,
+        "flare": 22,
+        "chaff_rocket": 18
+      }
+    },
+    {
+      "mount": "torpedo_decoy",
+      "position": [
+        0,
+        4,
+        -70
+      ],
+      "capacity": 6,
+      "load": {
+        "nixie": 6
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Strike",
+      "load": {
+        "Mk 41 VLS": {
+          "tomahawk": 20,
+          "asroc": 4
+        }
+      }
+    },
+    {
+      "name": "Submarine hunter",
+      "load": {
+        "Mk 41 VLS": {
+          "tomahawk": 4,
+          "asroc": 20
+        }
+      }
+    }
+  ]
+}

@@ -446,7 +446,12 @@ impl Scenario {
                 side: group.side,
                 group: group.name.clone(),
                 class: hull.class,
-                weight: hull.displacement,
+                weight: match hull.dive {
+                    // Much heavier than its worth in a battle, because most of
+                    // it is ballast and pressure hull.
+                    Some(_) => hull.displacement * 0.4,
+                    None => hull.displacement,
+                },
             })
         });
         Self {

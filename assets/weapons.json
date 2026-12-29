@@ -51,7 +51,8 @@
       "speed": 23,
       "warhead": 44,
       "seeker_range": 1500,
-      "hit_chance": 0.8
+      "hit_chance": 0.8,
+      "seeker": "sound"
     },
     "5in": {
       "name": "5-inch shells",
@@ -125,6 +126,119 @@
       "range": 1200,
       "speed": 150,
       "seeker": "radar"
+    },
+    "sub_harpoon": {
+      "name": "Sub-Harpoon",
+      "role": "anti_ship",
+      "range": 124000,
+      "min_range": 3000,
+      "speed": 280,
+      "altitude": 5,
+      "warhead": 221,
+      "seeker_range": 12000,
+      "hit_chance": 0.85,
+      "seeker": "radar"
+    },
+    "yj83": {
+      "name": "YJ-83",
+      "role": "anti_ship",
+      "range": 180000,
+      "min_range": 4000,
+      "speed": 300,
+      "altitude": 6,
+      "warhead": 190,
+      "seeker_range": 12000,
+      "hit_chance": 0.82,
+      "seeker": "radar"
+    },
+    "hq16": {
+      "name": "HQ-16",
+      "role": "interceptor",
+      "range": 42000,
+      "min_range": 2500,
+      "speed": 1000,
+      "warhead": 70,
+      "hit_chance": 0.5
+    },
+    "camm": {
+      "name": "Sea Ceptor",
+      "role": "interceptor",
+      "range": 25000,
+      "min_range": 800,
+      "speed": 1000,
+      "warhead": 10,
+      "hit_chance": 0.55
+    },
+    "mk48": {
+      "name": "Mk 48 torpedo",
+      "role": "torpedo",
+      "range": 38000,
+      "min_range": 600,
+      "speed": 28,
+      "warhead": 292,
+      "seeker_range": 3500,
+      "hit_chance": 0.8,
+      "seeker": "sound",
+      "wire": true
+    },
+    "yu7": {
+      "name": "Yu-7 torpedo",
+      "role": "torpedo",
+      "range": 11000,
+      "min_range": 500,
+      "speed": 22,
+      "warhead": 45,
+      "seeker_range": 1500,
+      "hit_chance": 0.75,
+      "seeker": "sound"
+    },
+    "asroc": {
+      "name": "ASROC rocket",
+      "role": "anti_submarine",
+      "range": 22000,
+      "min_range": 1800,
+      "speed": 300,
+      "altitude": 350,
+      "payload": "mk46"
+    },
+    "yu8": {
+      "name": "Yu-8 rocket",
+      "role": "anti_submarine",
+      "range": 30000,
+      "min_range": 2000,
+      "speed": 300,
+      "altitude": 350,
+      "payload": "yu7"
+    },
+    "76mm": {
+      "name": "76 mm shells",
+      "role": "shell",
+      "range": 15000,
+      "speed": 550,
+      "warhead": 1.0,
+      "spread": 0.004
+    },
+    "30mm": {
+      "name": "30 mm rounds",
+      "role": "close_in",
+      "range": 1600,
+      "speed": 1100
+    },
+    "nixie": {
+      "name": "Towed noisemaker",
+      "role": "decoy",
+      "range": 3000,
+      "speed": 10,
+      "seeker": "sound",
+      "hit_chance": 0.3
+    },
+    "noisemaker": {
+      "name": "Noisemakers",
+      "role": "decoy",
+      "range": 3000,
+      "speed": 10,
+      "seeker": "sound",
+      "hit_chance": 0.3
     }
   },
   "mounts": {
@@ -160,7 +274,8 @@
       "accepts": [
         "sm2",
         "essm",
-        "tomahawk"
+        "tomahawk",
+        "asroc"
       ]
     },
     "mk141": {
@@ -211,6 +326,81 @@
         "chaff",
         "flare",
         "chaff_rocket"
+      ]
+    },
+    "mk67": {
+      "name": "Mk 67 torpedo tubes",
+      "kind": "torpedo_tubes",
+      "rate": 6,
+      "accepts": [
+        "mk48",
+        "sub_harpoon"
+      ]
+    },
+    "adc": {
+      "name": "Noisemaker launchers",
+      "kind": "decoys",
+      "rate": 60,
+      "accepts": [
+        "noisemaker"
+      ]
+    },
+    "torpedo_decoy": {
+      "name": "Torpedo decoy",
+      "kind": "decoys",
+      "rate": 60,
+      "accepts": [
+        "nixie"
+      ]
+    },
+    "pj26": {
+      "name": "PJ-26 gun",
+      "kind": "gun",
+      "rate": 60,
+      "accepts": [
+        "76mm"
+      ]
+    },
+    "h_aj16": {
+      "name": "H/AJK-16 VLS",
+      "kind": "vls",
+      "rate": 60,
+      "accepts": [
+        "hq16",
+        "yu8"
+      ]
+    },
+    "yj83_launcher": {
+      "name": "YJ-83 launchers",
+      "kind": "launcher",
+      "rate": 30,
+      "accepts": [
+        "yj83"
+      ]
+    },
+    "type730": {
+      "name": "Type 730 CIWS",
+      "kind": "ciws",
+      "rate": 4600,
+      "stopping_power": 0.13,
+      "accepts": [
+        "30mm"
+      ]
+    },
+    "yu7_tubes": {
+      "name": "Yu-7 torpedo tubes",
+      "kind": "torpedo_tubes",
+      "rate": 12,
+      "accepts": [
+        "yu7"
+      ]
+    },
+    "sea_ceptor_vls": {
+      "name": "Sea Ceptor VLS",
+      "kind": "vls",
+      "rate": 60,
+      "accepts": [
+        "camm"
       ]
     }
   }

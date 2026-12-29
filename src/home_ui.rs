@@ -481,6 +481,9 @@ pub fn backdrop(catalog: &Catalog) -> Level {
     level.weather.sun_heading = 135.0;
     level.weather.cloud_coverage = 0.4;
     level.groups.push(GroupDef {
+        depth: Default::default(),
+        towing: false,
+        automatic: false,
         name: TITLE.into(),
         side: Side::Ally,
         radar: RadarMode::Active,

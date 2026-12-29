@@ -626,6 +626,14 @@ impl Effects {
         }
     }
 
+    /// The white water behind the masts of a submarine at periscope depth.
+    pub fn masts(&mut self, ship: &Ship, dt: f32) {
+        if ship.speed > 1.0 && self.range(0.0, 1.0) < dt * ship.speed * 0.5 {
+            let at = ship.position + ship.forward() * ship.hull.length * 0.33;
+            self.bubbles(Vec3::new(at.x, 0.3, at.y));
+        }
+    }
+
     /// Where a torpedo passes.
     pub fn bubbles(&mut self, position: Vec3) {
         self.add(Particle {

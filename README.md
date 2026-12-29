@@ -1,9 +1,9 @@
 # Naval Combat Simulator
 
 A single player naval combat simulator in Rust and [wgpu](https://wgpu.rs). You
-command strike groups of destroyers at real scale: find the enemy before it finds
-you, decide when to switch on your radar, and approve every missile your ships want
-to fire.
+command groups of warships and submarines at real scale: find the enemy before it
+finds you, decide when to switch on your radar, and approve every attack your ships
+want to make.
 
 ![A destroyer cutting through the waves](docs/sailing.jpg)
 
@@ -20,6 +20,15 @@ to fire.
 - **A shipping lane to defend.** Cargo ships report their positions all the time, for
   everyone to see. Fishing boats are all around, and a few of them are raiders. Find out
   which ones: if you sink an innocent boat, you lose.
+- **Submarines, on both sides.** They are quiet while they are slow, and hide below the
+  layer where the water gets cold. They listen for ships, guide their torpedoes by wire
+  and slip away. At periscope depth they can fire missiles, but their mast can be seen.
+- **Hunting them.** Slow down to listen, tow a sonar that hears far more but limits your
+  speed, or send out a ping that everybody hears. Then ask for ASROC rockets, which drop
+  a torpedo on top of the submarine.
+- **Groups on automatic.** With many groups to look after, let some of them defend
+  themselves: they shoot down missiles, run from torpedoes and suggest targets. They
+  still need your permission to attack.
 - **Chaff.** Ships fire decoys at missiles that got through. Chaff rockets hang a
   screen that radar can't see through, so that a group can break off.
 - **Pick your own task force.** Spend points on warships and their loadouts, against a
@@ -48,6 +57,11 @@ to fire.
 | ![A fishing boat next to a burning container ship](docs/raid.jpg) | ![The briefing before a battle](docs/planning.jpg) |
 | This fishing boat isn't here to fish | The briefing before the battle |
 
+| | |
+|---|---|
+| ![A frigate runs from torpedoes and asks to fire rockets at the submarine](docs/torpedo.jpg) | ![A submarine at periscope depth, seen from below the surface](docs/submarine.jpg) |
+| A group on automatic runs from torpedoes, and asks to fire back | At periscope depth |
+
 ![A missile hits a destroyer](docs/hit.jpg)
 
 ## Running it
@@ -66,7 +80,9 @@ settings. `cargo run --release -- levels/fleet_action.json` skips it.
 
 | Level | |
 |---|---|
-| `levels/fleet_action.json` | Four against four on the open sea. Start here. |
+| `levels/fleet_action.json` | Two task forces on the open sea, and a submarine of your own. Start here. |
+| `levels/submarine_hunt.json` | Bring a convoy through waters where enemy submarines are waiting. |
+| `levels/wolfpack.json` | Two submarines against a heavily guarded convoy. |
 | `levels/shipping_lane.json` | Protect eight cargo ships from raiders that look like fishing boats. |
 | `levels/wellington_assault.json` | Take Wellington harbour from its defenders. |
 | `levels/wellington_defence.json` | Hold the harbour against a larger force. |
@@ -92,12 +108,30 @@ settings. `cargo run --release -- levels/fleet_action.json` skips it.
 Everything is JSON, and mistakes are reported in the editor.
 
 - `assets/weapons.json`: missiles, guns, launchers and their performance
-- `assets/ships/<name>/ship.json`: a glTF model, its size, radar, weapons and loadouts
-- `levels/`: levels, easiest to make in the editor
+- `assets/ships/<name>/ship.json`: a glTF model, its size, radar, sonar, weapons and
+  loadouts
+- `levels/`: levels, easiest to make in the editor. A group can start with `"automatic"`,
+  `"towing"` (both `true` or `false`) and `"depth"` (`"surface"`, `"periscope"` or `"deep"`)
 - `assets/audio/background1.mp3`: the music, which isn't included yet; without it the
   game only has alarms. `background1.json` next to it has the seconds at which the
   calm, tense and hectic parts start: `{ "low": 0, "medium": 502, "high": 1046 }`
 - `assets/logo.png`: the logo on the home screen, a placeholder for now
+
+For submarine warfare, a `ship.json` can have:
+
+```json
+"noise": 0.7,
+"sonar": { "name": "Sonar 2150", "range": 18000, "active_range": 13000 },
+"towed_sonar": { "name": "Sonar 2087", "range": 65000, "max_speed": 18, "deploy_time": 200 },
+"dive": { "periscope": 11, "deep": 150 }
+```
+
+- `noise`: how loud it is, compared to a usual warship (1)
+- `sonar`: in the hull. `range` is how many metres away it hears a usual warship at 15
+  knots; `active_range` is how far its ping reaches.
+- `towed_sonar`: any ship with this can tow one. It limits the ship to `max_speed` knots
+  and takes `deploy_time` seconds to let out.
+- `dive`: the two depths of a submarine in metres, for ships of the class `submarine`
 
 To make land from a greyscale picture, press **Import a height map...** under Land in
 the level editor. Land anywhere on Earth can also be downloaded by its latitude,
@@ -109,9 +143,10 @@ cargo run --release -- import-terrain "Gibraltar" 36.0 -5.5 40
 
 ## Status
 
-Work in progress. The only warship so far is the Arleigh Burke, and the balance of the
-weapons is an estimate. Planned: more ships, and a small local language model that
-plans for the enemy.
+Work in progress. There are four warships: the Arleigh Burke destroyer, the Type 26 and
+Type 054A frigates, and a submarine. Their weapons and sonars are estimates. The real
+Columbia class carries ballistic missiles; here it is armed as an attack submarine.
+Planned: more ships, aircraft, and a small local language model that plans for the enemy.
 
 Run the tests with `cargo test`.
 
@@ -119,6 +154,13 @@ Run the tests with `cargo test`.
 
 - Ship model: ["1:1 Low poly US NAVY DDG-51 USS Arleigh Burke."](https://sketchfab.com/3d-models/11-low-poly-us-navy-ddg-51-uss-arleigh-burke-17be09c31c6047e4a5969b68c29eba03)
   by [Yi Tsung Lee](https://sketchfab.com/WTigerTw), licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Submarine model: ["Columbia-class Submarine (SSBN-826)"](https://sketchfab.com/3d-models/columbia-class-submarine-ssbn-826-c20eba8d112a4260b076036012fda80a)
+  by [Anonuser383583934](https://sketchfab.com/TnTmachine2011), licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Frigate models: ["Type-054A Class Frigate"](https://sketchfab.com/3d-models/type-054a-class-frigate-948cca64a5274644a35e4600e023d61d)
+  and ["Komodo class Frigate"](https://sketchfab.com/3d-models/komodo-class-frigate-8b0eb13533cb489a9eb5e359a001a52c)
+  (used as the Type 26) by Muhamad Mirza Arrafi, licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
 - Supply ship model: ["Container Ship"](https://sketchfab.com/3d-models/container-ship-aaa41cca946b4a08bc08cf692b7757be)
   by [RM02](https://sketchfab.com/RM02), licensed under

@@ -12,6 +12,9 @@ const WATER_DEEP = vec3f(0.012, 0.075, 0.115);
 const WATER_CREST = vec3f(0.03, 0.17, 0.18);
 // How quickly things disappear below the surface, per metre.
 const MURKINESS = 0.09;
+// The same for a camera below the surface. Real water would hide a submarine
+// from the other end of it.
+const MURKINESS_BELOW = 0.0085;
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> ScreenVertex {
@@ -40,6 +43,29 @@ fn foam_pattern(p: vec2f, footprint: f32) -> f32 {
     return mix(fine + coarse, 0.5, smoothstep(0.5, 3.0, footprint));
 }
 
+// Everything between a camera below the surface and what it looks at.
+fn under_water(direction: vec3f, solid: f32, pixel_angle: f32) -> vec4f {
+    let camera = frame.camera_position;
+    // Less light comes from below, and less reaches the deep. Some always does,
+    // or nobody could see their submarine.
+    let daylight = 0.3 + 0.7 * exp(camera.y * 0.012);
+    let glow = WATER_DEEP * (1.25 + 1.1 * direction.y) * daylight * 1.6;
+    let to_surface = select(1e6, -camera.y / max(direction.y, 1e-4), direction.y > 1e-4);
+    let path = min(to_surface, solid);
+    let murk = 1.0 - exp(-path * MURKINESS_BELOW);
+    if solid < to_surface {
+        return vec4f(glow * murk, murk);
+    }
+    // A bright window overhead, fading to murk at an angle.
+    let place = camera.xz + direction.xz * to_surface;
+    let footprint = to_surface * pixel_angle / max(direction.y, 0.02);
+    let slope = waves(place, footprint).slope;
+    let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let window = smoothstep(0.45, 0.85, dot(direction, normal));
+    let light = mix(WATER_DEEP, sky_color(direction), window);
+    return vec4f(mix(light, glow, murk), 1.0);
+}
+
 @fragment
 fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let direction = view_direction(in.ndc);
@@ -47,6 +73,9 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
 
     let camera = frame.camera_position;
     let above = camera.y;
+    if above < 0.0 {
+        return under_water(direction, scene_distance(in), pixel_angle);
+    }
     var distance = -above / direction.y;
     if distance <= 0.0 || abs(direction.y) < 1e-6 {
         discard;
@@ -70,7 +99,7 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
         let place = camera.xz + direction.xz * distance;
         let height = (waves(place, footprint).height + stirred(place, footprint).r) * relief;
         let next = (height - above) / direction.y;
-        if (next > distance) == (above > 0.0 || direction.y > 0.0) {
+        if next > distance {
             nearest = distance;
         } else {
             furthest = distance;
@@ -96,12 +125,6 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let slope = surface.slope + stirred_slope(position.xz, footprint) * max(relief, 0.35);
     let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let haze = haze_amount(distance);
-
-    if above < 0.0 {
-        // From below: a bright window overhead, fading to murk at an angle.
-        let window = smoothstep(0.45, 0.85, dot(direction, normal));
-        return vec4f(mix(WATER_DEEP, sky_color(direction), window), 1.0);
-    }
 
     let sun = SUN_COLOR * sun_visibility(position);
     let facing = max(dot(normal, -direction), 0.0);

@@ -10,7 +10,7 @@ use glam::Vec2;
 
 use crate::data::{GroupRole, Level, ShipClass, Side};
 use crate::navigation::{Chart, Seabed};
-use crate::orders::{Department, Order, RadarMode, direction};
+use crate::orders::{Department, Depth, Order, RadarMode, SonarMode, direction};
 use crate::ship::{Detour, KNOT, Pace, Ship, Track, UNDER_KEEL};
 use crate::waves::Sea;
 
@@ -34,6 +34,8 @@ const ESCORT_DISTANCE: f32 = 2200.0;
 const ESCORT_LEAD: f32 = 240.0;
 /// Metres that a station may drift before escorts change their course.
 const ESCORT_SLACK: f32 = 500.0;
+/// Metres by which one ship has to be deeper than another to pass below it.
+const SAFE_DEPTH: f32 = 40.0;
 /// Seconds in which an escort tries to close a gap to its station.
 const CATCH_UP: f32 = 90.0;
 
@@ -54,6 +56,13 @@ pub struct Group {
     pub side: Side,
     pub role: GroupRole,
     pub radar: RadarMode,
+    pub sonar: SonarMode,
+    /// Whether the towed sonars should be out.
+    pub towing: bool,
+    /// For the submarines among its ships.
+    pub depth: Depth,
+    /// Defends itself without asking, and proposes targets: see `watch.rs`.
+    pub automatic: bool,
     /// The contact to attack. Fire control clears it when it is done.
     pub attack: Option<u32>,
     /// A chaff screen was ordered, but not fired yet.
@@ -84,6 +93,10 @@ impl Group {
             side: Side::Ally,
             role: GroupRole::Naval,
             radar: RadarMode::Active,
+            sonar: SonarMode::Passive,
+            towing: false,
+            depth: Depth::Deep,
+            automatic: false,
             attack: None,
             screen: false,
             queues: BTreeMap::new(),
@@ -163,6 +176,9 @@ impl Fleet {
                 taken.unwrap_or_else(|| Group::new(String::new(), group.speed, Vec::new()));
             if source.is_none() {
                 taken.radar = group.radar;
+                taken.depth = group.depth;
+                taken.towing = group.towing;
+                taken.automatic = group.automatic;
             }
             taken.side = group.side;
             taken.role = group.role;
@@ -221,6 +237,49 @@ impl Fleet {
         members.any(|&ship| self.ships[ship].hull.class == class)
     }
 
+    /// Is there nothing but submarines in the group?
+    pub fn is_submarine_group(&self, group: usize) -> bool {
+        let members = &self.groups[group].members;
+        let is_submarine = |&ship: &usize| self.ships[ship].hull.dive.is_some();
+        !members.is_empty() && members.iter().all(is_submarine)
+    }
+
+    /// Bring submarines and towed sonars to where they should be at the start.
+    pub fn settle(&mut self, seabed: &Seabed) {
+        self.pass_on_orders();
+        for ship in &mut self.ships {
+            ship.settle(seabed);
+        }
+    }
+
+    /// Tell the ships what their groups were told about depth and towed sonar.
+    fn pass_on_orders(&mut self) {
+        for group in &self.groups {
+            for &member in &group.members {
+                let ship = &mut self.ships[member];
+                ship.ordered_depth = group.depth;
+                ship.tow_ordered = group.towing;
+            }
+        }
+    }
+
+    /// Does the group of a side that something came close to defend itself?
+    /// Nothing but torpedoes can hurt submerged ships.
+    pub fn is_covered(&self, side: Side, place: Vec2, is_torpedo: bool) -> bool {
+        let groups = self.groups.iter().filter(|group| group.side == side);
+        let ships = groups.flat_map(|group| group.members.iter().map(move |&ship| (group, ship)));
+        let in_danger = ships.filter(|&(_, ship)| is_torpedo || !self.ships[ship].is_submerged());
+        let distance = |ship: usize| self.ships[ship].position.distance_squared(place);
+        in_danger
+            .min_by(|(_, a), (_, b)| distance(*a).total_cmp(&distance(*b)))
+            .is_none_or(|(group, _)| group.automatic)
+    }
+
+    /// Are there neutral vessels, so that not every contact is an enemy?
+    pub fn has_bystanders(&self) -> bool {
+        self.groups.iter().any(|group| group.side == Side::Neutral)
+    }
+
     pub fn has_enemies(&self) -> bool {
         self.groups.iter().any(|group| group.side == Side::Enemy)
     }
@@ -230,9 +289,19 @@ impl Fleet {
         let state = &self.ships[ship];
         state.equipment.radar.is_some()
             && state.damage.radar_works
+            && state.is_near_surface()
             && self
                 .group_of(ship)
                 .is_some_and(|group| self.groups[group].radar == RadarMode::Active)
+    }
+
+    /// Is the ship sending out sound to find others?
+    pub fn sonar_on(&self, ship: usize) -> bool {
+        let sonar = &self.ships[ship].equipment.sonar;
+        sonar.as_ref().is_some_and(|sonar| sonar.active_range > 0.0)
+            && self
+                .group_of(ship)
+                .is_some_and(|group| self.groups[group].sonar == SonarMode::Active)
     }
 
     /// Take a lost ship out of its group.
@@ -300,6 +369,7 @@ impl Fleet {
     /// Returns the orders that were finished, with the index of their group.
     pub fn update(&mut self, dt: f32, seabed: &mut Seabed, sea: &Sea) -> Vec<(usize, Order)> {
         let finished = self.work_through_orders();
+        self.pass_on_orders();
         self.keep_stations();
         self.plan_one_route(seabed);
         self.move_ships(dt, seabed, sea);
@@ -353,6 +423,10 @@ impl Fleet {
             Order::Attack { contact } => self.groups[group].attack = Some(contact),
             Order::CeaseFire => self.groups[group].attack = None,
             Order::Radar { mode } => self.groups[group].radar = mode,
+            Order::Sonar { mode } => self.groups[group].sonar = mode,
+            Order::TowedSonar { out } => self.groups[group].towing = out,
+            Order::Dive { depth } => self.groups[group].depth = depth,
+            Order::Automatic { on } => self.groups[group].automatic = on,
             Order::Escort { .. } => {} // see `keep_stations`
             Order::ChaffScreen => self.groups[group].screen = true,
         }
@@ -368,6 +442,10 @@ impl Fleet {
             Order::SetSpeed { .. }
             | Order::CeaseFire
             | Order::Radar { .. }
+            | Order::Sonar { .. }
+            | Order::TowedSonar { .. }
+            | Order::Dive { .. }
+            | Order::Automatic { .. }
             | Order::ChaffScreen => order.is_instant(),
             Order::Escort { group: other } => !self.can_escort(group, *other),
             Order::Stop => ships.all(|ship| ship.speed < 0.1),
@@ -471,7 +549,9 @@ impl Fleet {
             .ships
             .iter()
             .enumerate()
-            .filter(|(i, other)| *i != index && !other.damage.is_lost())
+            .filter(|(i, other)| {
+                *i != index && self.is_in_the_way(index, *i) && !other.damage.is_lost()
+            })
             .filter_map(|(_, other)| match other.route().last() {
                 Some(goal) => Some(*goal),
                 None => other.is_idle().then_some(other.position),
@@ -556,10 +636,22 @@ impl Fleet {
             return false;
         };
         ship.position.distance(goal) < ship.hull.length * 2.5
-            && self.ships.iter().any(|other| {
+            && self.ships.iter().enumerate().any(|(i, other)| {
                 let room = (ship.hull.length + other.hull.length) * 0.6;
-                other.is_idle() && !other.damage.is_lost() && other.position.distance(goal) < room
+                other.is_idle()
+                    && !other.damage.is_lost()
+                    && self.is_in_the_way(index, i)
+                    && other.position.distance(goal) < room
             })
+    }
+
+    /// Could the first ship run into the other, as far as its crew can know?
+    /// Submarines pass below ships, and only they have to look out if not.
+    fn is_in_the_way(&self, ship: usize, other: usize) -> bool {
+        let (a, b) = (&self.ships[ship], &self.ships[other]);
+        let is_known =
+            !b.is_submerged() || a.is_submerged() || self.side_of(ship) == self.side_of(other);
+        (a.depth - b.depth).abs() < SAFE_DEPTH && is_known
     }
 
     /// The smallest deviation from the route that keeps clear of all other
@@ -578,7 +670,10 @@ impl Fleet {
             .enumerate()
             .filter(|(i, other)| {
                 let distance = other.position.distance(ship.position);
-                *i != index && !other.damage.is_lost() && distance < reach(ship) + reach(other)
+                *i != index
+                    && !other.damage.is_lost()
+                    && distance < reach(ship) + reach(other)
+                    && self.is_in_the_way(index, *i)
             })
             .map(|(_, other)| (other, other.predict(other.detour, STEPS, STEP)))
             .collect();
@@ -684,7 +779,9 @@ fn gap(a: &Ship, a_track: &Track, b: &Ship, b_track: &Track) -> f32 {
 }
 
 fn chart_for(ship: &Ship, seabed: &mut Seabed) -> Option<std::rc::Rc<Chart>> {
-    seabed.chart(ship.hull.draught + UNDER_KEEL)
+    // Submarines stay where they can at least hide everything but their masts.
+    let below = ship.hull.dive.map_or(0.0, |dive| dive.periscope);
+    seabed.chart(ship.hull.draught + UNDER_KEEL + below)
 }
 
 #[cfg(test)]
@@ -711,6 +808,8 @@ mod tests {
             turning_radius: 250.0,
             displacement: 8000.0,
             class: ShipClass::Warship,
+            noise: 1.0,
+            dive: None,
         };
         let ships = positions
             .iter()

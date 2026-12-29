@@ -1,0 +1,90 @@
+{
+  "name": "Columbia-class submarine",
+  "model": "../../models/columbia_submarine/scene.gltf",
+  "model_heading": 90,
+  "scale": 1.0,
+  "model_offset": [
+    0,
+    -3.0,
+    0
+  ],
+  "draught": 11.6,
+  "length": 171,
+  "beam": 13,
+  "max_speed": 28,
+  "turning_radius": 350,
+  "displacement": 21000,
+  "class": "submarine",
+  "cost": 10,
+  "noise": 0.25,
+  "dive": {
+    "periscope": 11,
+    "deep": 150
+  },
+  "radar": {
+    "name": "AN/BPS-16",
+    "height": 9.5,
+    "range": 40000,
+    "channels": 1
+  },
+  "sonar": {
+    "name": "Large aperture bow array",
+    "range": 30000,
+    "active_range": 15000
+  },
+  "towed_sonar": {
+    "name": "TB-34 towed array",
+    "range": 60000,
+    "max_speed": 14,
+    "deploy_time": 240
+  },
+  "weapons": [
+    {
+      "mount": "mk67",
+      "name": "Torpedo tubes",
+      "position": [
+        0,
+        -4,
+        60
+      ],
+      "facing": 0,
+      "arc": 360,
+      "capacity": 32,
+      "load": {
+        "mk48": 24,
+        "sub_harpoon": 8
+      }
+    },
+    {
+      "mount": "adc",
+      "position": [
+        0,
+        -3,
+        -60
+      ],
+      "capacity": 10,
+      "load": {
+        "noisemaker": 10
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Hunter",
+      "load": {
+        "Torpedo tubes": {
+          "mk48": 32
+        }
+      }
+    },
+    {
+      "name": "Missiles",
+      "load": {
+        "Torpedo tubes": {
+          "mk48": 16,
+          "sub_harpoon": 16
+        }
+      }
+    }
+  ]
+}

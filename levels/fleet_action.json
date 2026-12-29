@@ -19,7 +19,7 @@
       "group": "Alpha"
     },
     {
-      "ship": "arleigh_burke",
+      "ship": "type_26",
       "position": [
         -23742,
         16369
@@ -37,13 +37,22 @@
       "group": "Bravo"
     },
     {
-      "ship": "arleigh_burke",
+      "ship": "type_26",
       "position": [
         -17742,
         25369
       ],
       "heading": 55,
       "group": "Bravo"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        -3000,
+        5000
+      ],
+      "heading": 55,
+      "group": "Shadow"
     },
     {
       "ship": "arleigh_burke",
@@ -55,10 +64,19 @@
       "group": "Red one"
     },
     {
-      "ship": "arleigh_burke",
+      "ship": "type_054a",
       "position": [
         24742,
         -17369
+      ],
+      "heading": 235,
+      "group": "Red one"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        26000,
+        -17600
       ],
       "heading": 235,
       "group": "Red one"
@@ -73,10 +91,19 @@
       "group": "Red two"
     },
     {
-      "ship": "arleigh_burke",
+      "ship": "type_054a",
       "position": [
         16742,
         -25369
+      ],
+      "heading": 235,
+      "group": "Red two"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        18100,
+        -25700
       ],
       "heading": 235,
       "group": "Red two"
@@ -109,6 +136,13 @@
       "side": "enemy",
       "radar": "passive",
       "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Shadow",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 8,
       "orders": []
     }
   ],

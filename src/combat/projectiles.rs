@@ -29,7 +29,16 @@ const BEYOND_DECOY: f32 = 1200.0;
 const THROUGH_CHAFF: f32 = 0.35;
 /// Metres to search beyond the place where the target should have been.
 const SEARCH: f32 = 9000.0;
+/// Metres that a torpedo passes below the surface, or above the middle of a
+/// submarine, and by how much it can change that in a second.
 const TORPEDO_DEPTH: f32 = 6.0;
+const TORPEDO_CLIMB: f32 = 6.0;
+/// Where it runs while it looks for a submarine.
+const SEARCH_DEPTH: f32 = 60.0;
+/// Metres before the target at which a rocket drops its torpedo.
+const DROP_DISTANCE: f32 = 600.0;
+/// Explosions deeper than this only show as white water.
+const MUFFLED: f32 = 25.0;
 /// Seconds after which a missile that isn't seen any more is forgotten.
 const FORGET: f32 = 8.0;
 const GRAVITY: f32 = 9.81;
@@ -56,6 +65,8 @@ pub struct Projectile {
     pub position: Vec3,
     pub velocity: Vec3,
     pub target: Target,
+    /// The contact that whoever fired it still steers it towards, by its number.
+    pub wire: Option<u32>,
     age: f32,
     flown: f32,
     /// Metres flown since passing the place to search.
@@ -111,11 +122,29 @@ impl Projectile {
         )
     }
 
-    /// The ship that a missile has locked on to, as an index into the fleet.
+    /// The ship that it has locked on to, as an index into the fleet.
     pub fn prey(&self) -> Option<usize> {
         match self.target {
-            Target::Ship { locked, .. } if self.munition.role == Role::AntiShip => locked,
-            _ => None,
+            Target::Ship { locked, .. } => locked,
+            Target::Missile(_) => None,
+        }
+    }
+
+    pub fn is_torpedo(&self) -> bool {
+        self.munition.role == Role::Torpedo
+    }
+
+    /// Steer it to where its target is now thought to be.
+    pub fn redirect(&mut self, place: Vec2, course: Vec2) {
+        if let Target::Ship {
+            aim,
+            velocity,
+            locked: None,
+        } = &mut self.target
+            && !self.lured
+        {
+            (*aim, *velocity) = (place, course);
+            self.passed = None;
         }
     }
 
@@ -132,7 +161,8 @@ impl Projectile {
     /// Can its seeker see a ship from here, as far as chaff is concerned?
     fn sees_through(&self, decoys: &Decoys, from: Vec2, to: Vec2) -> bool {
         match self.munition.seeker {
-            _ if self.munition.role == Role::Torpedo => true,
+            Seeker::Sound => true,
+            _ if self.is_torpedo() => true,
             Seeker::Infrared => true,
             Seeker::Both if from.distance(to) < self.munition.seeker_range * THROUGH_CHAFF => true,
             _ => !decoys.blocks(from, to),
@@ -154,7 +184,7 @@ impl Projectile {
 
     /// Dangerous to ships?
     pub fn is_attack(&self) -> bool {
-        self.munition.role != Role::Interceptor
+        matches!(self.munition.role, Role::AntiShip | Role::Torpedo)
     }
 
     pub fn flat(&self) -> Vec2 {
@@ -191,6 +221,7 @@ impl Projectiles {
             position,
             velocity: direction.normalize_or(Vec3::Y) * start,
             target,
+            wire: None,
             age: 0.0,
             flown: 0.0,
             passed: None,
@@ -226,7 +257,7 @@ impl Projectiles {
     /// Interceptors that a ship is guiding right now.
     pub fn guided_by(&self, ship: usize) -> u32 {
         let guided = self.flying.iter();
-        let guided = guided.filter(|p| p.by == ship && !p.is_attack());
+        let guided = guided.filter(|p| p.by == ship && matches!(p.target, Target::Missile(_)));
         guided.count() as u32
     }
 
@@ -290,7 +321,13 @@ impl Projectiles {
                         }
                     }
                 }
-                Target::Ship { .. } => {
+                Target::Ship { aim, .. } => {
+                    if projectile.munition.role == Role::AntiSubmarine
+                        && projectile.age > BOOST
+                        && projectile.flat().distance(aim) < DROP_DISTANCE
+                    {
+                        projectile.drop_torpedo(effects, random);
+                    }
                     projectile.seek(dt, fleet, seabed, decoys, effects, &mut impacts, random)
                 }
             };
@@ -337,7 +374,7 @@ impl Projectiles {
                 continue;
             };
             let ship = &mut fleet.ships[index];
-            if ship.damage.is_lost() {
+            if ship.damage.is_lost() || ship.is_submerged() {
                 continue;
             }
             let (place, rotation) = (ship.world_position(), ship.world_rotation());
@@ -465,6 +502,21 @@ impl Projectile {
         Chase::Flying
     }
 
+    /// The rocket is there, and what it carried goes into the water.
+    fn drop_torpedo(&mut self, effects: &mut Effects, random: &mut Random) {
+        let Some(torpedo) = self.munition.torpedo.clone() else {
+            return;
+        };
+        self.will_miss = !random.chance(torpedo.hit_chance);
+        let heading = Vec3::new(self.velocity.x, 0.0, self.velocity.z).normalize_or(Vec3::X);
+        self.velocity = heading * torpedo.speed;
+        self.position.y = 0.0;
+        effects.splash(self.position, 10.0);
+        self.munition = torpedo;
+        (self.age, self.flown, self.passed) = (0.0, 0.0, None);
+        self.noticed = [f32::MAX; 2]; // nobody has heard it yet
+    }
+
     /// A missile or torpedo looking for a ship. Returns false when it is gone.
     #[allow(clippy::too_many_arguments, reason = "all of it is needed")]
     fn seek(
@@ -477,7 +529,7 @@ impl Projectile {
         impacts: &mut Vec<Impact>,
         random: &mut Random,
     ) -> bool {
-        let is_torpedo = self.munition.role == Role::Torpedo;
+        let is_torpedo = self.is_torpedo();
         let here = self.flat();
         let heading = Vec2::new(self.velocity.x, self.velocity.z).normalize_or_zero();
         let mut target = self.target.clone();
@@ -501,7 +553,7 @@ impl Projectile {
                 *locked = None;
             }
         }
-        let ready = !self.lured && (self.age > BOOST * 3.0 || is_torpedo);
+        let ready = !self.lured && self.is_attack() && (self.age > BOOST * 3.0 || is_torpedo);
         if locked.is_none() && ready && here.distance(*aim) < self.munition.seeker_range {
             let height = self.position.y.max(8.0);
             let found = fleet.ships.iter().enumerate().filter(|(index, ship)| {
@@ -509,6 +561,7 @@ impl Projectile {
                 // It can't tell an enemy from somebody who happens to be there.
                 fleet.side_of(*index).is_some_and(|side| side != self.side)
                     && !ship.damage.is_lost()
+                    && (is_torpedo || !ship.is_submerged())
                     && way.length() < self.munition.seeker_range
                     && heading.dot(way.normalize_or_zero()) > 0.6
                     && self.sees_through(decoys, here, ship.position)
@@ -560,9 +613,15 @@ impl Projectile {
         let towards = goal.map_or(heading, |goal| (goal - here).normalize_or(heading));
         if is_torpedo {
             self.advance(dt, Vec3::new(towards.x, 0.0, towards.y), 0.18);
-            self.position.y = -TORPEDO_DEPTH;
+            let wanted = match locked {
+                Some(index) => fleet.ships[index].depth + TORPEDO_DEPTH,
+                None if self.position.y < -MUFFLED => SEARCH_DEPTH,
+                None => TORPEDO_DEPTH,
+            };
+            let climb = TORPEDO_CLIMB * dt;
+            self.position.y += (-wanted - self.position.y).clamp(-climb, climb);
             self.next_puff -= dt;
-            if self.next_puff <= 0.0 {
+            if self.next_puff <= 0.0 && self.position.y > -MUFFLED {
                 self.next_puff = 0.5;
                 effects.bubbles(self.position.with_y(0.3));
             }
@@ -600,6 +659,9 @@ impl Projectile {
             return false;
         }
         if self.will_miss && to_target < 120.0 {
+            if is_torpedo && self.position.y < -MUFFLED {
+                return false;
+            }
             effects.splash(self.position.with_y(0.0), 14.0);
             return false;
         }
@@ -614,9 +676,12 @@ impl Projectile {
             if let Some((along, across)) = touched {
                 let height = if is_torpedo { 0.5 } else { 5.0 };
                 let at = Vec3::new(self.position.x, height, self.position.z);
-                effects.explosion(at, 22.0);
+                if ship.depth < MUFFLED {
+                    effects.explosion(at, 22.0);
+                }
                 if is_torpedo {
-                    effects.splash(at, 30.0);
+                    let size = 30.0 / (1.0 + ship.depth / 60.0);
+                    effects.splash(at.with_y(0.5), size);
                 }
                 let across = if across == 0.0 {
                     random.spread()
@@ -660,7 +725,8 @@ impl Shell {
         let small = self.munition.warhead < 1.0;
         let struck = fleet.ships.iter().enumerate().find_map(|(index, ship)| {
             let side = fleet.side_of(index);
-            if side.is_none_or(|side| side == self.side) || ship.damage.is_lost() {
+            let is_safe = ship.damage.is_lost() || ship.is_submerged();
+            if side.is_none_or(|side| side == self.side) || is_safe {
                 return None;
             }
             // Shells come in at an angle, so they also hit what stands up.

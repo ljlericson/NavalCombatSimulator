@@ -9,8 +9,9 @@ use glam::Vec2;
 
 use crate::combat::random::Random;
 use crate::combat::scenario::{Intel, TaskForceDef};
-use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipPlacement, Side, limits};
+use crate::data::{Catalog, GroupDef, GroupRole, Level, ShipClass, ShipPlacement, Side, limits};
 use crate::navigation::Seabed;
+use crate::orders::{Depth, RadarMode};
 
 /// Metres between ships that were added to a group.
 const SPACING: f32 = 750.0;
@@ -22,6 +23,13 @@ const UNDER_KEEL: f32 = 4.0;
 const CLEARANCE: f32 = 200.0;
 /// Enough for a large battle, and leaves room for the other side.
 const MOST_ENEMIES: usize = 24;
+/// Submarines that a random enemy has at most, unless the level has more, and
+/// the points it needs for each. The rest has to do the work on the surface.
+const MOST_SUBMARINES: usize = 2;
+const SUBMARINE_SHARE: u32 = 35;
+/// What the group of submarines is called that a side gets if the level has none.
+const OWN_SUBMARINES: &str = "Submarines";
+const ENEMY_SUBMARINES: &str = "Enemy submarines";
 
 /// A warship that the player wants.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,20 +62,80 @@ fn class_of(placement: &ShipPlacement, catalog: &Catalog) -> ShipClass {
     ship.map_or(ShipClass::Warship, |ship| ship.class)
 }
 
+fn is_combatant(placement: &ShipPlacement, catalog: &Catalog) -> bool {
+    class_of(placement, catalog).is_combatant()
+}
+
+fn is_submarine(ship: &str, catalog: &Catalog) -> bool {
+    let ship = catalog.ships.get(ship);
+    ship.is_some_and(|ship| ship.class == ShipClass::Submarine)
+}
+
+/// The group that the submarines of a side belong to. They can't sail together
+/// with others, because they are slow and silent, or not much use.
+fn submarine_group(level: &Level, catalog: &Catalog, side: Side) -> Option<usize> {
+    (0..level.groups.len()).find(|&index| {
+        let group = &level.groups[index];
+        let mut ships = level.ships.iter();
+        let has_submarine = ships.any(|ship| {
+            ship.group.as_ref() == Some(&group.name) && is_submarine(&ship.ship, catalog)
+        });
+        let name = match side {
+            Side::Ally => OWN_SUBMARINES,
+            _ => ENEMY_SUBMARINES,
+        };
+        group.side == side && (has_submarine || group.name == name)
+    })
+}
+
+/// Is this where the submarines of its side go?
+pub fn is_for_submarines(level: &Level, catalog: &Catalog, group: usize) -> bool {
+    submarine_group(level, catalog, level.groups[group].side) == Some(group)
+}
+
+/// The level with a group for submarines on both sides, so that each of them
+/// can have some. Empty groups don't matter in a battle.
+pub fn with_submarine_groups(level: &Level, catalog: &Catalog) -> Level {
+    let mut level = level.clone();
+    for (side, name) in [
+        (Side::Ally, OWN_SUBMARINES),
+        (Side::Enemy, ENEMY_SUBMARINES),
+    ] {
+        let mut groups = level.groups.iter();
+        let has_navy = groups.any(|g| g.side == side && g.role == GroupRole::Naval);
+        let is_needed = has_navy && submarine_group(&level, catalog, side).is_none();
+        let has_room = level.groups.len() < limits::GROUPS;
+        let is_taken = level.groups.iter().any(|group| group.name == name);
+        if is_needed && has_room && !is_taken {
+            level.groups.push(GroupDef {
+                name: name.into(),
+                side,
+                role: GroupRole::Naval,
+                radar: RadarMode::Passive,
+                depth: Depth::Deep,
+                towing: false,
+                automatic: false,
+                speed: 12.0,
+                orders: Vec::new(),
+            });
+        }
+    }
+    level
+}
+
 fn cost_of(ship: &str, catalog: &Catalog) -> u32 {
     catalog.ships.get(ship).map_or(0, |ship| ship.cost)
 }
 
-/// The placements of a group's ships of one class.
+/// The placements of a group's warships and submarines.
 fn members<'a>(
     level: &'a Level,
     catalog: &'a Catalog,
     group: usize,
-    class: ShipClass,
 ) -> impl Iterator<Item = &'a ShipPlacement> {
     let name = &level.groups[group].name;
     let ships = level.ships.iter();
-    ships.filter(move |s| s.group.as_ref() == Some(name) && class_of(s, catalog) == class)
+    ships.filter(move |s| s.group.as_ref() == Some(name) && is_combatant(s, catalog))
 }
 
 /// The warships that the level was made with.
@@ -77,7 +145,7 @@ pub fn as_placed(level: &Level, catalog: &Catalog) -> Picks {
             if level.groups[group].side != Side::Ally {
                 return Vec::new();
             }
-            members(level, catalog, group, ShipClass::Warship)
+            members(level, catalog, group)
                 .map(|ship| Pick {
                     ship: ship.ship.clone(),
                     loadout: ship.loadout.clone(),
@@ -96,7 +164,7 @@ pub fn cost(picks: &Picks, catalog: &Catalog) -> u32 {
 pub fn worth(level: &Level, catalog: &Catalog, side: Side) -> u32 {
     (0..level.ships.len())
         .filter(|&ship| level.side_of(ship) == Some(side))
-        .filter(|&ship| class_of(&level.ships[ship], catalog) == ShipClass::Warship)
+        .filter(|&ship| is_combatant(&level.ships[ship], catalog))
         .map(|ship| cost_of(&level.ships[ship].ship, catalog))
         .sum()
 }
@@ -178,25 +246,35 @@ pub fn draw_enemy(
         .filter(|&group| level.groups[group].role == GroupRole::Naval)
         .collect();
     let slots = |group: usize| -> Vec<ShipPlacement> {
-        let ships = members(level, catalog, group, ShipClass::Warship);
+        let ships = members(level, catalog, group);
         ships.map(moved).collect()
     };
     // Warships go where there were warships, if there were any.
+    let submarines = submarine_group(level, catalog, Side::Enemy);
+    let most = ((budget / SUBMARINE_SHARE) as usize).clamp(1, MOST_SUBMARINES);
+    let berths = submarines.map_or(0, |group| slots(group).len().max(most));
+    let mut groups = groups;
+    groups.retain(|&group| Some(group) != submarines);
     let mut manned: Vec<usize> = groups.clone();
     manned.retain(|&group| !slots(group).is_empty());
     let groups = if manned.is_empty() { groups } else { manned };
 
     let mut fleet: Vec<ShipPlacement> = placed
         .iter()
-        .filter(|ship| class_of(ship, catalog) != ShipClass::Warship)
+        .filter(|ship| !is_combatant(ship, catalog))
         .map(moved)
         .collect();
     let mut picks: BTreeMap<usize, Vec<Pick>> = BTreeMap::new();
     let mut left = budget;
-    for number in 0..MOST_ENEMIES {
+    let mut number = 0;
+    for _ in 0..MOST_ENEMIES {
+        let below = submarines.and_then(|group| picks.get(&group));
+        let below = below.map_or(0, Vec::len);
         let ships = catalog.ships.iter();
         let affordable: Vec<_> = ships
-            .filter(|(_, ship)| ship.class == ShipClass::Warship && ship.cost.max(1) <= left)
+            .filter(|(_, ship)| ship.class.is_combatant() && ship.cost.max(1) <= left)
+            // Somebody has to be on the surface first.
+            .filter(|(_, ship)| ship.dive.is_none() || (below < berths && number > 0))
             .collect();
         if affordable.is_empty() || groups.is_empty() {
             break;
@@ -206,9 +284,15 @@ pub fn draw_enemy(
         let loadout = choose(&mut random, ship.loadouts.len() + 1);
         let loadout = loadout.checked_sub(1);
         // One for every group first.
-        let group = match groups.get(number) {
-            Some(group) => *group,
-            None => groups[choose(&mut random, groups.len())],
+        let group = match submarines.filter(|_| ship.dive.is_some()) {
+            Some(group) => group,
+            None => {
+                number += 1;
+                match groups.get(number - 1) {
+                    Some(group) => *group,
+                    None => groups[choose(&mut random, groups.len())],
+                }
+            }
         };
         picks.entry(group).or_default().push(Pick {
             ship: id.clone(),
@@ -236,7 +320,7 @@ pub fn deploy(
     ready.ships = (0..level.ships.len())
         .filter(|&ship| level.side_of(ship) != Some(Side::Enemy))
         .filter(|&ship| {
-            let is_warship = class_of(&level.ships[ship], catalog) == ShipClass::Warship;
+            let is_warship = is_combatant(&level.ships[ship], catalog);
             level.side_of(ship).is_none() || !is_warship
         })
         .map(|ship| level.ships[ship].clone())
@@ -245,9 +329,7 @@ pub fn deploy(
         if level.groups[group].side != Side::Ally {
             continue;
         }
-        let slots: Vec<_> = members(level, catalog, group, ShipClass::Warship)
-            .cloned()
-            .collect();
+        let slots: Vec<_> = members(level, catalog, group).cloned().collect();
         let name = &level.groups[group].name;
         station(&mut ready.ships, picks, &slots, name, catalog, seabed);
     }
@@ -402,7 +484,14 @@ pub fn report(
             let count = all.iter().copied().filter(warship).count() as u32;
             let (least, most) = range(count);
             report.lines.push(format!("{least} to {most} warships"));
-            if count < all.len() as u32 {
+            let submarines = all
+                .iter()
+                .filter(|s| is_submarine(&s.ship, catalog))
+                .count();
+            if submarines > 0 {
+                report.lines.push("There may be submarines".into());
+            }
+            if count + (submarines as u32) < all.len() as u32 {
                 report.lines.push("They escort supply ships".into());
             }
             let own: Vec<&ShipPlacement> = (0..level.ships.len())
@@ -506,7 +595,10 @@ mod tests {
         ready.check_limits().unwrap();
         assert_eq!(count(&ready.ships, "Alpha"), 9);
         assert_eq!(count(&ready.ships, "Bravo"), 0);
-        assert_eq!(count(&ready.ships, "Red one"), 2);
+        assert_eq!(
+            count(&ready.ships, "Red one"),
+            count(&level.ships, "Red one")
+        );
         assert_eq!(ready.ships[0].loadout.as_deref(), Some("Strike"));
         assert_eq!(ready.ships[0].position, level.ships[0].position);
         for (i, a) in ready.ships.iter().enumerate() {
@@ -530,9 +622,31 @@ mod tests {
             let price: u32 = enemy.iter().map(|s| cost_of(&s.ship, &catalog)).sum();
             assert!((56..=65).contains(&price), "{price}");
             assert!(count(&enemy, "Red one") > 0 && count(&enemy, "Red two") > 0);
+            assert_eq!(count(&enemy, ENEMY_SUBMARINES), 0);
         }
         assert_eq!(draw(3), draw(3));
         assert_ne!(draw(3), draw(4));
+    }
+
+    #[test]
+    fn some_random_enemies_have_a_submarine() {
+        let (level, catalog) = fleet_action();
+        let level = with_submarine_groups(&level, &catalog);
+        level.check_limits().unwrap();
+        let rules = TaskForceDef {
+            points: 40,
+            enemy_points: 65,
+        };
+        let below: Vec<usize> = (1..30)
+            .map(|seed| draw_enemy(&level, &catalog, &Seabed::default(), Some(&rules), seed))
+            .map(|enemy| {
+                let below = enemy.iter().filter(|s| is_submarine(&s.ship, &catalog));
+                assert_eq!(below.clone().count(), count(&enemy, ENEMY_SUBMARINES));
+                below.count()
+            })
+            .collect();
+        assert!(below.iter().all(|&count| count <= 1), "{below:?}");
+        assert!(below.contains(&0) && below.contains(&1), "{below:?}");
     }
 
     #[test]
@@ -574,13 +688,16 @@ mod tests {
             let words: Vec<&str> = rough.lines[0].split(' ').collect();
             let (least, most): (u32, u32) = (words[0].parse().unwrap(), words[2].parse().unwrap());
             assert!(
-                least <= 4 && most >= 4 && least < most,
+                least <= 6 && most >= 6 && least < most,
                 "{}",
                 rough.lines[0]
             );
             assert!(rough.lines[1].contains("north-east"), "{}", rough.lines[1]);
             let good = tell(Intel::Good);
-            assert!(good.lines[0].starts_with("4 × "), "{:?}", good.lines);
+            let ships = good.lines[0].split(", ");
+            let counts = ships.map(|kind| kind.split(' ').next().unwrap().parse::<u32>().unwrap());
+            let total: u32 = counts.sum();
+            assert_eq!(total, 6, "{:?}", good.lines);
             let exact = tell(Intel::Exact);
             assert_eq!(exact.areas.len(), 2);
             for ship in &enemy {

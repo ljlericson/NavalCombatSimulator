@@ -1,0 +1,187 @@
+{
+  "name": "Type 054A frigate",
+  "model": "../../models/T045A_frigate/scene.gltf",
+  "model_heading": 0,
+  "scale": 1.0,
+  "model_offset": [
+    0,
+    -1.4,
+    -5.3
+  ],
+  "draught": 5.3,
+  "length": 134,
+  "beam": 16,
+  "max_speed": 27,
+  "turning_radius": 280,
+  "displacement": 4050,
+  "class": "warship",
+  "cost": 5,
+  "noise": 0.9,
+  "radar": {
+    "name": "Type 382",
+    "height": 25,
+    "range": 250000,
+    "channels": 4
+  },
+  "sonar": {
+    "name": "MGK-335",
+    "range": 14000,
+    "active_range": 11000
+  },
+  "towed_sonar": {
+    "name": "Type 311 towed array",
+    "range": 55000,
+    "max_speed": 16,
+    "deploy_time": 240
+  },
+  "weapons": [
+    {
+      "mount": "pj26",
+      "position": [
+        0,
+        8,
+        52
+      ],
+      "facing": 0,
+      "arc": 300,
+      "capacity": 300,
+      "load": {
+        "76mm": 300
+      }
+    },
+    {
+      "mount": "h_aj16",
+      "name": "VLS",
+      "position": [
+        0,
+        8,
+        40
+      ],
+      "capacity": 32,
+      "load": {
+        "hq16": 26,
+        "yu8": 6
+      }
+    },
+    {
+      "mount": "yj83_launcher",
+      "position": [
+        0,
+        8,
+        9
+      ],
+      "capacity": 8,
+      "load": {
+        "yj83": 8
+      }
+    },
+    {
+      "mount": "type730",
+      "name": "Port CIWS",
+      "position": [
+        -6,
+        13,
+        -21
+      ],
+      "facing": 270,
+      "arc": 200,
+      "capacity": 1280,
+      "load": {
+        "30mm": 1280
+      }
+    },
+    {
+      "mount": "type730",
+      "name": "Starboard CIWS",
+      "position": [
+        6,
+        13,
+        -21
+      ],
+      "facing": 90,
+      "arc": 200,
+      "capacity": 1280,
+      "load": {
+        "30mm": 1280
+      }
+    },
+    {
+      "mount": "yu7_tubes",
+      "name": "Port torpedo tubes",
+      "position": [
+        -7,
+        6,
+        -20
+      ],
+      "facing": 270,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "yu7": 3
+      }
+    },
+    {
+      "mount": "yu7_tubes",
+      "name": "Starboard torpedo tubes",
+      "position": [
+        7,
+        6,
+        -20
+      ],
+      "facing": 90,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "yu7": 3
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Decoy launchers",
+      "position": [
+        0,
+        12,
+        20
+      ],
+      "facing": 0,
+      "arc": 360,
+      "capacity": 72,
+      "load": {
+        "chaff": 30,
+        "flare": 24,
+        "chaff_rocket": 18
+      }
+    },
+    {
+      "mount": "torpedo_decoy",
+      "position": [
+        0,
+        4,
+        -65
+      ],
+      "capacity": 6,
+      "load": {
+        "nixie": 6
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Air defence",
+      "load": {
+        "VLS": {
+          "hq16": 32
+        }
+      }
+    },
+    {
+      "name": "Submarine hunter",
+      "load": {
+        "VLS": {
+          "hq16": 20,
+          "yu8": 12
+        }
+      }
+    }
+  ]
+}

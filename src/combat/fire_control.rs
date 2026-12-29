@@ -23,6 +23,16 @@ const GUNS_WAIT: f32 = 90.0;
 /// Guns need to know where the target is to within this many metres.
 const GUN_ERROR: f32 = 250.0;
 
+/// How much further off than its own seeker reaches a target may be for a
+/// torpedo on a wire, because it can still be steered.
+const WIRE_HELP: f32 = 2.0;
+/// Extra noise that a launch makes under water, compared to a warship under way.
+const LAUNCH_NOISE: f32 = 0.6;
+/// Share of the range within which a torpedo is likely to arrive. Beyond that,
+/// the target can outrun it.
+const TORPEDO_REACH: f32 = 0.5;
+/// Metres within which torpedoes from the ship itself do as well as rockets.
+const ROCKETS_WASTED: f32 = 5000.0;
 /// Seconds that a group needs to work out how to shoot missiles down.
 const PREPARATION: f32 = 3.0;
 /// Seconds without missiles after which an attack is over.
@@ -75,6 +85,14 @@ pub struct Alert {
     seen: Vec<u32>,
     /// Seconds since the last threat.
     quiet: f32,
+}
+
+impl Alert {
+    pub fn prepare(&mut self) {
+        if !matches!(self.answer, Answer::Prepare(_)) {
+            self.answer = Answer::Prepare(PREPARATION);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -136,9 +154,7 @@ impl FireControl {
     /// Tell a group to get ready to shoot down what is coming at it.
     pub fn prepare(&mut self, group: usize) {
         for alert in self.alerts.iter_mut().filter(|a| a.group == group) {
-            if !matches!(alert.answer, Answer::Prepare(_)) {
-                alert.answer = Answer::Prepare(PREPARATION);
-            }
+            alert.prepare();
         }
     }
 
@@ -269,6 +285,7 @@ impl FireControl {
         self.refused.retain(|id| projectiles.get(*id).is_some());
         self.plan_attacks(fleet, pictures, &mut reports);
         self.plan_defence(dt, fleet, projectiles);
+        steer_torpedoes(fleet, pictures, projectiles);
         self.fire_missiles(fleet, pictures, projectiles, effects, random);
         self.fire_guns(dt, fleet, pictures, projectiles, effects, random);
         reports
@@ -328,11 +345,25 @@ impl FireControl {
             let near = near.filter(|c| c.position.distance(contact.position) < 6000.0);
             let options = attack_options(fleet, index, contact, near.count() as u32);
             if options.is_empty() {
-                let mut in_range = [Role::AntiShip, Role::Shell, Role::Torpedo]
-                    .into_iter()
-                    .flat_map(|role| available(fleet, index, role, contact.position));
+                let is_submarine = contact.class == Some(ShipClass::Submarine);
+                let roles = match is_submarine {
+                    true => [Role::Torpedo, Role::AntiSubmarine].as_slice(),
+                    false => &[Role::AntiShip, Role::Shell, Role::Torpedo],
+                };
+                let mut in_range = roles
+                    .iter()
+                    .flat_map(|role| available(fleet, index, *role, contact.position));
+                let too_deep = members.iter().any(|&ship| {
+                    let ship = &fleet.ships[ship];
+                    !ship.is_near_surface() && ship.equipment.count(Role::AntiShip) > 0
+                });
                 let text = if in_range.next().is_some() {
                     format!("{name}: we don't know well enough where contact {id} is")
+                } else if too_deep && !is_submarine {
+                    format!(
+                        "{name}: contact {id} is out of torpedo range, and we are too deep for \
+                         missiles"
+                    )
                 } else {
                     format!("{name}: no weapon can reach contact {id}")
                 };
@@ -566,16 +597,29 @@ impl FireControl {
             }) else {
                 return true; // still busy with the one before
             };
-            let position = origin + rotation * on_ship(mount.position);
+            let is_tube = mount.kind == MountKind::TorpedoTubes;
+            let (is_submerged, mount_kind) = (ship.hull.dive.is_some(), mount.kind);
+            let mut position = origin + rotation * on_ship(mount.position);
+            let is_torpedo = launch.munition.role == Role::Torpedo;
+            if !is_torpedo {
+                position.y = position.y.max(1.0); // where it breaks the surface
+            }
+            if is_submerged {
+                ship.uproar += LAUNCH_NOISE;
+            }
             let way = place - ship.position;
             let level = Vec3::new(way.x, 0.0, way.y).normalize_or(Vec3::X);
-            let direction = match mount.kind {
+            let direction = match mount_kind {
                 MountKind::Vls => Vec3::Y,
-                MountKind::TorpedoTubes => level,
+                _ if is_torpedo => level,
+                MountKind::TorpedoTubes => Vec3::Y,
                 _ => level + Vec3::Y * 0.8,
             };
-            if mount.kind != MountKind::TorpedoTubes {
+            if !is_torpedo {
                 effects.launch(position, direction);
+                if is_tube {
+                    effects.splash(position.with_y(0.0), 10.0);
+                }
             }
             projectiles.launch(
                 side,
@@ -586,6 +630,12 @@ impl FireControl {
                 target,
                 random,
             );
+            if let LaunchTarget::Contact(contact) = launch.target
+                && launch.munition.wire
+                && let Some(torpedo) = projectiles.flying.last_mut()
+            {
+                torpedo.wire = Some(contact);
+            }
             false
         });
     }
@@ -651,6 +701,23 @@ impl FireControl {
     }
 }
 
+/// Whoever fired a torpedo tells it where the target is now.
+fn steer_torpedoes(fleet: &Fleet, pictures: &[Picture; 2], projectiles: &mut Projectiles) {
+    for torpedo in &mut projectiles.flying {
+        let Some(wire) = torpedo.wire else {
+            continue;
+        };
+        if fleet.ships[torpedo.by].damage.is_lost() {
+            torpedo.wire = None;
+            continue;
+        }
+        let contact = pictures[torpedo.side as usize].contact(wire);
+        if let Some(contact) = contact.filter(|contact| contact.age < 5.0) {
+            torpedo.redirect(contact.position, contact.velocity);
+        }
+    }
+}
+
 /// How far a ship can fire interceptors, and the height of the radar that
 /// guides them. `None` if it can't.
 fn interceptor_reach(ship: &Ship) -> Option<(f32, f32)> {
@@ -673,7 +740,9 @@ fn can_fire(fleet: &Fleet, ship: usize, munition: &Munition, place: Vec2) -> boo
     let distance = ship.position.distance(place);
     let guided = munition.role != Role::Interceptor
         || (ship.damage.radar_works && ship.equipment.radar.is_some());
+    let can_launch = munition.role == Role::Torpedo || ship.is_near_surface();
     !ship.damage.is_lost()
+        && can_launch
         && guided
         && distance < munition.range
         && distance > munition.min_range
@@ -699,9 +768,31 @@ pub fn available(fleet: &Fleet, group: usize, role: Role, place: Vec2) -> Vec<(R
 }
 
 /// `near` is how many enemy ships could defend each other.
-fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> Vec<Plan> {
+pub fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> Vec<Plan> {
     let mut options = Vec::new();
     let place = contact.position;
+    let torpedoes = torpedo_options(fleet, group, contact);
+    if contact.class == Some(ShipClass::Submarine) {
+        for (rocket, count) in available(fleet, group, Role::AntiSubmarine, place) {
+            let reach = rocket.torpedo.as_ref().map_or(0.0, |t| t.seeker_range);
+            if contact.error < reach * 1.5 {
+                for wanted in [2, 4] {
+                    options.push(Plan {
+                        munition: rocket.clone(),
+                        count: count.min(wanted),
+                    });
+                }
+            }
+        }
+        // Rockets are much faster, but only reach the place where it was.
+        let close = fleet.groups[group].members.iter().any(|&ship| {
+            let distance = fleet.ships[ship].position.distance(place);
+            distance < ROCKETS_WASTED
+        });
+        let at = if close { 0 } else { options.len() };
+        options.splice(at..at, torpedoes);
+        return options;
+    }
     // Large missiles are wasted on small boats, and may find somebody else.
     let is_boat = contact.class == Some(ShipClass::Fishing);
     // A few missiles would be shot down one by one, so more ships need more.
@@ -734,12 +825,20 @@ fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> 
             });
         }
     }
-    for (munition, count) in available(fleet, group, Role::Torpedo, place) {
-        if contact.error < munition.seeker_range {
-            let count = count.min(3);
-            options.push(Plan { munition, count });
-        }
-    }
+    let likely = torpedoes.first().is_some_and(|plan| {
+        let mut members = fleet.groups[group].members.iter();
+        members.any(|&ship| {
+            let distance = fleet.ships[ship].position.distance(place);
+            distance < plan.munition.range * TORPEDO_REACH
+        })
+    });
+    // Submarines don't have to show themselves for that.
+    let at = if likely && fleet.is_submarine_group(group) {
+        0
+    } else {
+        options.len()
+    };
+    options.splice(at..at, torpedoes);
     if let Some((munition, count)) = missiles.first() {
         options.push(Plan {
             munition: munition.clone(),
@@ -753,6 +852,24 @@ fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32) -> 
             _ => 2,
         };
         options.sort_by_key(rank);
+    }
+    options
+}
+
+fn torpedo_options(fleet: &Fleet, group: usize, contact: &Contact) -> Vec<Plan> {
+    let mut options = Vec::new();
+    for (munition, count) in available(fleet, group, Role::Torpedo, contact.position) {
+        let help = if munition.wire { WIRE_HELP } else { 1.0 };
+        if contact.error < munition.seeker_range * help {
+            for wanted in [2, 4] {
+                if wanted == 2 || count > 2 {
+                    options.push(Plan {
+                        munition: munition.clone(),
+                        count: count.min(wanted),
+                    });
+                }
+            }
+        }
     }
     options
 }

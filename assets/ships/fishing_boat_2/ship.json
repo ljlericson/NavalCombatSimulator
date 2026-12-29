@@ -14,6 +14,7 @@
   "max_speed": 24,
   "turning_radius": 60,
   "displacement": 60,
+  "noise": 0.5,
   "class": "fishing",
   "cost": 1,
   "weapons": [

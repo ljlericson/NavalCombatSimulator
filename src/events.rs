@@ -42,6 +42,8 @@ pub enum GameEvent {
 pub struct Warning {
     pub missiles: u32,
     pub torpedoes: u32,
+    /// The groups that they come closest to defend themselves: see `watch.rs`.
+    pub handled: bool,
     /// Seen while they were launched, instead of on their way.
     pub launch: bool,
 }

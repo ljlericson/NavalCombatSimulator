@@ -19,7 +19,10 @@ pub enum Role {
     AntiShip,
     /// A missile that shoots down other missiles.
     Interceptor,
+    /// Swims to a ship or submarine and finds it by its sound.
     Torpedo,
+    /// A rocket that drops a torpedo close to a submarine.
+    AntiSubmarine,
     Shell,
     /// Rounds for the automatic last line of defence.
     CloseIn,
@@ -39,6 +42,8 @@ pub enum Seeker {
     Infrared,
     /// Only fooled if chaff and flares both work.
     Both,
+    /// Torpedoes listen for propellers.
+    Sound,
 }
 
 /// One type of missile, torpedo or shell. Metres, seconds and kilograms.
@@ -70,6 +75,15 @@ pub struct Munition {
     /// How many fit into one launch cell.
     #[serde(default = "one_round")]
     pub per_cell: u32,
+    /// Id of what a rocket drops into the water at its target.
+    #[serde(default)]
+    pub payload: Option<String>,
+    /// The same, once it has been looked up.
+    #[serde(skip)]
+    pub torpedo: Option<Rc<Munition>>,
+    /// Follows the orders of whoever fired it until it has found something.
+    #[serde(default)]
+    pub wire: bool,
     /// How far shells stray, as a share of the distance.
     #[serde(default)]
     pub spread: f32,
@@ -152,6 +166,39 @@ pub struct RadarDef {
     pub channels: u32,
 }
 
+/// Sonar that is part of the hull. Ranges are for a warship at 15 knots; quieter
+/// ones have to be closer. See `sonar.rs`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SonarDef {
+    pub name: String,
+    /// Metres from which it hears one.
+    pub range: f32,
+    /// Metres at which it finds anything by sending out sound. 0 if it can't.
+    #[serde(default)]
+    pub active_range: f32,
+}
+
+/// A long row of microphones that a ship pulls behind it. It hears much more
+/// than the hull does, also below the layer that hides submarines, but the ship
+/// has to go slowly.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TowedSonarDef {
+    pub name: String,
+    /// Metres, as for `SonarDef`.
+    pub range: f32,
+    /// Knots that the ship can go while it is out.
+    pub max_speed: f32,
+    /// Seconds to let it out, and to take it in again.
+    #[serde(default = "default_deploy_time")]
+    pub deploy_time: f32,
+}
+
+fn default_deploy_time() -> f32 {
+    240.0
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -207,6 +254,8 @@ pub struct Mount {
 pub struct Equipment {
     pub mounts: Vec<Mount>,
     pub radar: Option<RadarDef>,
+    pub sonar: Option<SonarDef>,
+    pub towed_sonar: Option<TowedSonarDef>,
 }
 
 impl Arsenal {
@@ -223,12 +272,28 @@ impl Arsenal {
             let valid = munition.speed > 0.0 && munition.range > 0.0 && munition.per_cell > 0;
             ensure!(valid, "{WEAPONS_FILE}: {id} needs speed, range, per_cell");
         }
-        let munitions = file.munitions.into_iter().map(|(id, mut munition)| {
+        let (mut munitions, mut rockets) = (BTreeMap::new(), Vec::new());
+        for (id, mut munition) in file.munitions {
             munition.id = id.clone();
-            (id, Rc::new(munition))
-        });
+            if munition.role == Role::AntiSubmarine {
+                rockets.push(munition);
+            } else {
+                munitions.insert(id, Rc::new(munition));
+            }
+        }
+        for mut rocket in rockets {
+            let payload = rocket.payload.as_ref().and_then(|id| munitions.get(id));
+            let torpedo = payload.filter(|payload| payload.role == Role::Torpedo);
+            ensure!(
+                torpedo.is_some(),
+                "{WEAPONS_FILE}: {} needs a torpedo as its payload",
+                rocket.id
+            );
+            rocket.torpedo = torpedo.cloned();
+            munitions.insert(rocket.id.clone(), Rc::new(rocket));
+        }
         Ok(Self {
-            munitions: munitions.collect(),
+            munitions,
             mounts: file.mounts,
         })
     }
@@ -269,6 +334,8 @@ impl Arsenal {
         Ok(Equipment {
             mounts,
             radar: ship.radar.clone(),
+            sonar: ship.sonar.clone(),
+            towed_sonar: ship.towed_sonar.clone(),
         })
     }
 

@@ -13,8 +13,8 @@ use crate::combat_ui::{describe_contact, draw_marks};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
 use crate::events::GameEvent;
-use crate::fleet::When;
-use crate::orders::{Order, RadarMode};
+use crate::fleet::{Group, When};
+use crate::orders::{Depth, Order, RadarMode, SonarMode};
 use crate::scene::{ObjectId, Scene};
 use crate::ship::{KNOT, Ship};
 use crate::world_ui::{
@@ -426,7 +426,11 @@ impl Command {
             if let Some(ship) = sailing {
                 let knots = ship.speed / KNOT;
                 let heading = ship.heading.to_degrees().rem_euclid(360.0);
-                ui.weak(format!("{knots:.0} knots, heading {heading:.0}°"));
+                let mut text = format!("{knots:.0} knots, heading {heading:.0}°");
+                if ship.hull.dive.is_some() {
+                    text += &format!(", {:.0} m deep", ship.depth);
+                }
+                ui.weak(text);
                 if battle {
                     ship_state(ui, ship);
                 }
@@ -570,6 +574,14 @@ impl Command {
     ) {
         let group = &scene.fleet.groups[index];
         let mut order = None;
+        let mut on = group.automatic;
+        let automatic = ui.checkbox(&mut on, "Automatic").on_hover_text(
+            "The group shoots down missiles and runs from torpedoes without asking, and proposes \
+             targets. It still asks for permission before it attacks anybody.",
+        );
+        if automatic.changed() {
+            order = Some(Order::Automatic { on });
+        }
         let has_radar = |ship: &usize| scene.fleet.ships[*ship].equipment.radar.is_some();
         if group.members.iter().any(has_radar) {
             ui.horizontal(|ui| {
@@ -594,6 +606,8 @@ impl Command {
                 }
             });
         }
+
+        order = order.or(under_water(ui, group, &scene.fleet.ships));
 
         ui.strong("Contacts");
         let center = scene.fleet.center(index).unwrap_or_default();
@@ -635,6 +649,12 @@ impl Command {
             ui.weak("Select one to attack it");
         }
 
+        let has_rockets = |ship: &usize| {
+            let mounts = &scene.fleet.ships[*ship].equipment.mounts;
+            let mut loads = mounts.iter().flat_map(|mount| &mount.load);
+            loads.any(|(munition, _)| munition.role == Role::Screen)
+        };
+        let has_rockets = group.members.iter().any(has_rockets);
         let rockets: u32 = group
             .members
             .iter()
@@ -645,10 +665,11 @@ impl Command {
         let hint = "Rockets hang a curtain of chaff between the group and the nearest enemy. No \
                     radar sees through it for ten minutes, not yours either. Go passive as \
                     well, or your radar can still be heard, and sail away behind it.";
-        if ui
-            .add_enabled(rockets > 0, screen)
-            .on_hover_text(hint)
-            .clicked()
+        if has_rockets
+            && ui
+                .add_enabled(rockets > 0, screen)
+                .on_hover_text(hint)
+                .clicked()
         {
             order = Some(Order::ChaffScreen);
         }
@@ -661,6 +682,9 @@ impl Command {
                     let ship = &scene.fleet.ships[ship];
                     ui.label(ship_name(level, catalog, ship.placement));
                     ship_state(ui, ship);
+                    if ship.is_evading() {
+                        ui.colored_label(WARNING, "Running from a torpedo");
+                    }
                 }
                 stores(ui, members.iter().map(|&ship| &scene.fleet.ships[ship]));
             });
@@ -835,7 +859,12 @@ impl Command {
                 && index < scene.fleet.groups.len()
                 && let Some(center) = scene.fleet.center(index)
             {
-                scene.camera.visit(center, VISIT_DISTANCE * 2.0);
+                let members = &scene.fleet.groups[index].members;
+                let first = members.first().map(|&ship| &scene.fleet.ships[ship]);
+                match first.filter(|ship| ship.is_submerged()) {
+                    Some(ship) => scene.camera.dive_to(ship.position, ship.depth),
+                    None => scene.camera.visit(center, VISIT_DISTANCE * 2.0),
+                }
             }
             if editing
                 && ui
@@ -919,6 +948,92 @@ fn ship_name(level: &Level, catalog: &Catalog, index: usize) -> String {
     let id = &level.ships[index].ship;
     let name = catalog.ships.get(id).map_or(id, |ship| &ship.name);
     format!("{}. {name}", index + 1)
+}
+
+/// How deep the group is and how it listens. Returns what was changed.
+fn under_water(ui: &mut Ui, group: &Group, ships: &[Ship]) -> Option<Order> {
+    let members = || group.members.iter().map(|&ship| &ships[ship]);
+    let mut order = None;
+    if members().any(|ship| ship.hull.dive.is_some()) {
+        ui.horizontal(|ui| {
+            ui.strong("Depth");
+            for (depth, name, hint) in [
+                (
+                    Depth::Surface,
+                    "Surface",
+                    "In full view of radar and lookouts",
+                ),
+                (
+                    Depth::Periscope,
+                    "Periscope",
+                    "Only the masts show, but radar can find them from up to 9 km. Missiles can \
+                     be launched, and enemy radars are heard",
+                ),
+                (
+                    Depth::Deep,
+                    "Deep",
+                    "Only sonar can find it, and ships on the surface hear half as far. Only \
+                     torpedoes can be launched",
+                ),
+            ] {
+                let chosen = ui.selectable_label(group.depth == depth, name);
+                if chosen.on_hover_text(hint).clicked() {
+                    order = Some(Order::Dive { depth });
+                }
+            }
+        });
+    }
+    let mut sonars = members().filter_map(|ship| ship.equipment.sonar.as_ref());
+    if sonars.any(|sonar| sonar.active_range > 0.0) {
+        ui.horizontal(|ui| {
+            ui.strong("Sonar");
+            for (mode, name, hint) in [
+                (
+                    SonarMode::Active,
+                    "Active",
+                    "Finds submarines close by, however quiet they are, and tells exactly where \
+                     they are. Everybody hears it from far away",
+                ),
+                (
+                    SonarMode::Passive,
+                    "Passive",
+                    "Only listens. The slower the group is, the more it hears, and the longer it \
+                     follows a contact, the better it knows where that is",
+                ),
+            ] {
+                let chosen = ui.selectable_label(group.sonar == mode, name);
+                if chosen.on_hover_text(hint).clicked() {
+                    order = Some(Order::Sonar { mode });
+                }
+            }
+        });
+    }
+    let towed = |ship: &&Ship| ship.equipment.towed_sonar.is_some();
+    let limit = members()
+        .filter_map(|ship| ship.equipment.towed_sonar.as_ref())
+        .map(|sonar| sonar.max_speed)
+        .reduce(f32::min);
+    if let Some(limit) = limit {
+        let count = members().filter(towed).count() as f32;
+        let out = members().filter(towed).map(|ship| ship.tow).sum::<f32>() / count;
+        let state = match out {
+            0.0 => String::new(),
+            1.0 => ", in use".into(),
+            _ => format!(", {:.0}% out", out * 100.0),
+        };
+        let mut wanted = group.towing;
+        let hint = format!(
+            "A long cable full of microphones behind the ship. It hears submarines from much \
+             further away, but the ship can't go faster than {limit:.0} knots while it is out. It \
+             takes a few minutes to let it out or take it in."
+        );
+        let text = format!("Towed sonar{state}");
+        let check = ui.checkbox(&mut wanted, text).on_hover_text(hint);
+        if check.changed() {
+            order = Some(Order::TowedSonar { out: wanted });
+        }
+    }
+    order
 }
 
 /// Its damage, in a colour that says how bad it is.

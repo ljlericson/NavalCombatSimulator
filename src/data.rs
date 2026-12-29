@@ -13,8 +13,8 @@ use std::{
 };
 
 use crate::combat::scenario::{BattleDef, Goal};
-use crate::combat::weapons::{Arsenal, LoadoutDef, RadarDef, WeaponDef};
-use crate::orders::{Order, RadarMode};
+use crate::combat::weapons::{Arsenal, LoadoutDef, RadarDef, SonarDef, TowedSonarDef, WeaponDef};
+use crate::orders::{Depth, Order, RadarMode};
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -76,8 +76,20 @@ pub struct ShipDef {
     /// Tonnes. Heavy ships survive more.
     #[serde(default = "default_displacement")]
     pub displacement: f32,
+    /// How loud it is compared to a warship.
+    #[serde(default = "one")]
+    pub noise: f32,
+    /// Only for submarines, which all need it.
+    #[serde(default)]
+    pub dive: Option<DiveDef>,
     #[serde(default)]
     pub radar: Option<RadarDef>,
+    /// Built into the hull.
+    #[serde(default)]
+    pub sonar: Option<SonarDef>,
+    /// Let out on a long cable when it is needed.
+    #[serde(default)]
+    pub towed_sonar: Option<TowedSonarDef>,
     /// See `assets/weapons.json` for what can be mounted.
     #[serde(default)]
     pub weapons: Vec<WeaponDef>,
@@ -91,12 +103,23 @@ pub struct ShipDef {
     pub cost: u32,
 }
 
+/// How a submarine dives. Metres below where it floats on the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiveDef {
+    /// Where only the ends of the masts still reach out of the water.
+    pub periscope: f32,
+    /// Where it hides.
+    pub deep: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShipClass {
-    /// Can be picked for a task force.
+    /// Can be picked for a task force, like submarines.
     #[default]
     Warship,
+    Submarine,
     /// Carries what others need, and has to be protected.
     Supply,
     /// A civilian ship on its way from port to port.
@@ -106,12 +129,25 @@ pub enum ShipClass {
 }
 
 impl ShipClass {
-    pub const ALL: [Self; 4] = [Self::Warship, Self::Supply, Self::Cargo, Self::Fishing];
+    pub const ALL: [Self; 5] = [
+        Self::Warship,
+        Self::Submarine,
+        Self::Supply,
+        Self::Cargo,
+        Self::Fishing,
+    ];
+
+    /// Is it made for fighting?
+    pub fn is_combatant(self) -> bool {
+        matches!(self, Self::Warship | Self::Submarine)
+    }
 
     pub fn name(self, count: usize) -> &'static str {
         match (self, count) {
             (Self::Warship, 1) => "warship",
             (Self::Warship, _) => "warships",
+            (Self::Submarine, 1) => "submarine",
+            (Self::Submarine, _) => "submarines",
             (Self::Supply, 1) => "supply ship",
             (Self::Supply, _) => "supply ships",
             (Self::Cargo, 1) => "cargo ship",
@@ -315,6 +351,15 @@ pub struct GroupDef {
     /// Whether its radars are on when the level starts.
     #[serde(default)]
     pub radar: RadarMode,
+    /// How deep its submarines are when the level starts.
+    #[serde(default, skip_serializing_if = "Depth::is_default")]
+    pub depth: Depth,
+    /// Whether its towed sonars are out when the level starts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub towing: bool,
+    /// Whether it defends itself without asking, and looks for targets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automatic: bool,
     /// Knots.
     #[serde(default = "default_group_speed")]
     pub speed: f32,
@@ -330,6 +375,10 @@ pub struct LandPlacement {
     /// Where the centre of the terrain goes.
     pub position: [f32; 2],
     pub biome: String,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 fn one() -> f32 {
@@ -426,6 +475,9 @@ impl Level {
             side: Side::Ally,
             role: GroupRole::Naval,
             radar: RadarMode::Active,
+            depth: Depth::default(),
+            towing: false,
+            automatic: false,
             speed: default_group_speed(),
             orders: Vec::new(),
         });
@@ -550,6 +602,9 @@ impl Catalog {
             Arsenal::default()
         });
         for ship in ships.values() {
+            if (ship.class == ShipClass::Submarine) != ship.dive.is_some() {
+                problems.push(format!("{}: only submarines need \"dive\"", ship.name));
+            }
             let loadouts = ship.loadouts.iter().map(|l| Some(l.name.as_str()));
             for loadout in std::iter::once(None).chain(loadouts) {
                 if let Err(e) = arsenal.equip(ship, loadout) {
@@ -695,6 +750,9 @@ mod tests {
             side: Side::Enemy,
             role: GroupRole::Fishing,
             radar: RadarMode::Passive,
+            depth: Depth::Periscope,
+            towing: true,
+            automatic: true,
             speed: 15.0,
             orders: vec!["move 1 km west".parse().unwrap(), Order::Stop],
         };

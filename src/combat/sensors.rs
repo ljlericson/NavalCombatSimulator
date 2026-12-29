@@ -7,6 +7,7 @@ use glam::{Vec2, Vec3};
 use crate::combat::decoys::Decoys;
 use crate::combat::projectiles::Projectile;
 use crate::combat::random::Random;
+use crate::combat::sonar::{self, Heard};
 use crate::combat::weapons::Role;
 use crate::data::{GroupRole, ShipClass, Side};
 use crate::fleet::Fleet;
@@ -24,11 +25,24 @@ const GUESS: f32 = 0.3;
 const BEARING_ERROR: f32 = 0.02;
 /// How far the lookouts can make out a ship, as a share of the visibility.
 const LOOKOUT: f32 = 0.6;
-/// Metres at which lookouts see a missile, and sonar hears a torpedo.
+/// Metres at which lookouts see a missile.
 const MISSILE_IN_SIGHT: f32 = 7000.0;
 /// The flame of a booster and its column of smoke can be seen from this far.
 const LAUNCH_IN_SIGHT: f32 = 20_000.0;
-const TORPEDO_HEARD: f32 = 5000.0;
+/// Metres at which radar and lookouts can make out the masts of a submarine at
+/// periscope depth.
+const MASTS_ON_RADAR: f32 = 9000.0;
+const MASTS_IN_SIGHT: f32 = 4000.0;
+/// Share of the distance that is unknown at first when something is heard under
+/// water, and after its course has been worked out from how the direction
+/// changes. That gets better with a time constant of this many seconds.
+const SOUND_GUESS: f32 = 0.3;
+const SOUND_ERROR: f32 = 0.03;
+const TRACKING_TIME: f32 = 200.0;
+/// Share of the distance that may be unknown to tell its speed as well.
+const COURSE_KNOWN: f32 = 0.12;
+/// Seconds of listening after which the crew knows what kind of ship it is.
+const SOUND_KNOWN: f32 = 60.0;
 /// Metres within which the echo shows what kind of ship it is.
 const RECOGNISED: f32 = 20_000.0;
 /// Metres from which a close look shows what is on the deck of a fishing vessel,
@@ -46,6 +60,8 @@ const LOST: f32 = 20_000.0;
 pub enum Source {
     /// Its radar was heard.
     Passive,
+    /// Heard under water.
+    Sonar,
     Visual,
     Radar,
     /// It tells everybody where it is.
@@ -84,6 +100,8 @@ pub struct Contact {
     pub standing: Standing,
     /// Seconds that somebody has been looking at it from close by.
     inspected: f32,
+    /// Seconds that it has been followed by sonar.
+    tracked: f32,
     /// Which way the guess is wrong. Length up to 1.
     bias: Vec2,
 }
@@ -105,9 +123,13 @@ pub struct News {
 struct Observation {
     source: Source,
     error: f32,
+    /// From whoever sees it best.
+    distance: f32,
     recognised: bool,
     /// From so close that weapons on deck can't be missed.
     close: bool,
+    /// Sonar hears it, whatever else does.
+    heard: bool,
 }
 
 impl Picture {
@@ -136,12 +158,16 @@ impl Picture {
             contact.age += dt;
             contact.position += contact.velocity * dt;
             contact.error += DRIFT * dt;
+            contact.tracked = (contact.tracked - dt * 0.5).max(0.0);
         }
         for (index, ship) in fleet.ships.iter().enumerate() {
             if !is_of_interest(side, index, fleet) || ship.damage.is_lost() {
                 continue;
             }
-            let Some(seen) = observe(side, index, fleet, seabed, decoys, visibility) else {
+            let known = self.contacts.iter().find(|c| c.ship == index);
+            let tracked = known.map_or(0.0, |contact| contact.tracked);
+            let seen = observe(side, index, fleet, seabed, decoys, visibility, tracked);
+            let Some(seen) = seen else {
                 continue;
             };
             let known = self.contacts.iter_mut().find(|c| c.ship == index);
@@ -161,12 +187,16 @@ impl Picture {
                         class: None,
                         standing: Standing::Unknown,
                         inspected: 0.0,
+                        tracked: 0.0,
                         bias: Vec2::from_angle(random.range(0.0, 6.28)) * random.range(0.3, 1.0),
                     });
                     self.contacts.last_mut().expect("just added")
                 }
             };
-            if seen.recognised {
+            if seen.heard {
+                contact.tracked += dt * 1.5;
+            }
+            if seen.recognised || contact.tracked > SOUND_KNOWN {
                 contact.class = Some(ship.hull.class);
             }
             if contact.class == Some(ShipClass::Fishing) && contact.standing == Standing::Unknown {
@@ -193,10 +223,11 @@ impl Picture {
                 continue; // what is known already is better
             }
             contact.position = ship.position + contact.bias * seen.error;
-            contact.velocity = if seen.source == Source::Passive {
-                Vec2::ZERO
-            } else {
-                ship.forward() * ship.speed
+            let distance_known = seen.error / seen.distance.max(1.0) < COURSE_KNOWN;
+            contact.velocity = match seen.source {
+                Source::Passive => Vec2::ZERO,
+                Source::Sonar if !distance_known => Vec2::ZERO,
+                _ => ship.forward() * ship.speed,
             };
             contact.error = seen.error;
             contact.age = 0.0;
@@ -220,6 +251,20 @@ fn is_of_interest(side: Side, ship: usize, fleet: &Fleet) -> bool {
     }
 }
 
+/// Is this an enemy, as far as the player's side can know?
+pub fn is_hostile(contact: &Contact, fleet: &Fleet) -> bool {
+    match contact.standing {
+        Standing::Hostile => true,
+        Standing::Harmless => false,
+        Standing::Unknown => {
+            let is_naval = contact
+                .class
+                .is_some_and(|class| class.is_combatant() || class == ShipClass::Supply);
+            is_naval || !fleet.has_bystanders()
+        }
+    }
+}
+
 /// Can the ship tell the commander of `side` what it sees? The crews of merchant
 /// ships only call for help once they are attacked.
 fn is_lookout(side: Side, ship: usize, fleet: &Fleet, unmasked: bool) -> bool {
@@ -236,19 +281,28 @@ fn observe(
     seabed: &Seabed,
     decoys: &Decoys,
     visibility: f32,
+    tracked: f32,
 ) -> Option<Observation> {
     let ship = &fleet.ships[target];
-    let top = ship.position.extend(ship.hull.length * 0.15);
+    let top = ship.position.extend(ship.mast());
+    let is_visible = ship.is_near_surface();
+    let (radar_limit, sight_limit) = match ship.is_submerged() {
+        true => (MASTS_ON_RADAR, MASTS_IN_SIGHT),
+        false => (f32::MAX, f32::MAX),
+    };
     let emits = fleet.radar_on(target);
     if fleet.has_transponder(target) {
         return Some(Observation {
             source: Source::Transponder,
+            distance: 0.0,
+            heard: false,
             error: 10.0,
             recognised: true,
             close: false,
         });
     }
     let mut close = false;
+    let mut audible = false;
     let mut best: Option<Observation> = None;
     // Directions and distances from which its radar is heard.
     let mut heard: Vec<Vec2> = Vec::new();
@@ -258,30 +312,44 @@ fn observe(
         }
         let way = ship.position - observer.position;
         let distance = way.length();
-        let height = observer
-            .equipment
-            .radar
-            .as_ref()
-            .map_or(15.0, |radar| radar.height);
-        let mast = observer.position.extend(height);
-        let horizon = horizon(mast.z, top.z);
-        if distance > horizon * LISTENING || !is_clear(seabed, mast, top) {
-            continue;
-        }
-        let range = observer.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         let mut offer = |source, error: f32, recognised: bool| {
             let known = best.as_ref().is_some_and(|best| best.recognised);
             if best.as_ref().is_none_or(|best| error < best.error) {
                 best = Some(Observation {
                     source,
                     error,
+                    distance,
                     recognised: recognised || known,
                     close: false,
+                    heard: false,
                 });
             }
         };
+        if let Some(sound) = sonar::listen(fleet, index, target)
+            && is_clear(seabed, under(observer.position), under(ship.position))
+        {
+            let error = match sound {
+                Heard::Echo => 40.0 + distance * 0.01,
+                Heard::Noise => {
+                    let guess = SOUND_GUESS * (-tracked / TRACKING_TIME).exp() + SOUND_ERROR;
+                    100.0 + distance * guess
+                }
+            };
+            audible = true;
+            // Nothing else sounds like a submarine.
+            offer(Source::Sonar, error, ship.hull.dive.is_some());
+        }
+        let Some(height) = eye(observer).filter(|_| is_visible) else {
+            continue;
+        };
+        let mast = observer.position.extend(height);
+        let horizon = horizon(mast.z, top.z);
+        if distance > horizon * LISTENING || !is_clear(seabed, mast, top) {
+            continue;
+        }
+        let range = observer.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         if fleet.radar_on(index)
-            && distance < horizon.min(range)
+            && distance < horizon.min(range).min(radar_limit)
             && !decoys.blocks(observer.position, ship.position)
         {
             offer(
@@ -290,7 +358,7 @@ fn observe(
                 distance < RECOGNISED,
             );
         }
-        if distance < horizon.min(visibility * LOOKOUT) {
+        if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
             offer(Source::Visual, 50.0 + distance * 0.015, true);
             close |= distance < INSPECTION_RANGE;
         }
@@ -315,10 +383,33 @@ fn observe(
             // Each type of radar sounds different.
             recognised: true,
             error: crossing.clamp(nearest * BEARING_ERROR, nearest * GUESS),
+            distance: nearest,
+            heard: false,
             close: false,
         });
     }
-    best.map(|best| Observation { close, ..best })
+    let heard = audible;
+    best.map(|best| Observation {
+        close,
+        heard,
+        ..best
+    })
+}
+
+/// How high above the sea the radar and lookouts of a ship are. `None` if they
+/// are below it.
+fn eye(ship: &Ship) -> Option<f32> {
+    let radar = ship.equipment.radar.as_ref();
+    let height = radar.map_or(15.0, |radar| radar.height);
+    match ship.hull.dive {
+        Some(_) => ship.is_near_surface().then(|| height.min(ship.mast())),
+        None => Some(height),
+    }
+}
+
+/// For `is_clear`: only what rises out of the sea stops sound.
+fn under(place: Vec2) -> Vec3 {
+    place.extend(-5.0)
 }
 
 /// Does `side` notice this missile or torpedo right now?
@@ -332,9 +423,11 @@ pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seab
         }
         let distance = ship.position.distance(flat);
         if is_torpedo {
-            return distance < TORPEDO_HEARD;
+            return distance < sonar::torpedo_range(ship);
         }
-        let height = ship.equipment.radar.as_ref().map_or(15.0, |r| r.height);
+        let Some(height) = eye(ship) else {
+            return false;
+        };
         let range = ship.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         let horizon = horizon(height, at.y.max(1.0));
         let seen = distance < MISSILE_IN_SIGHT
@@ -362,7 +455,8 @@ pub fn radar_reach(ship: &Ship) -> (f32, f32) {
     let Some(radar) = &ship.equipment.radar else {
         return (0.0, 0.0);
     };
-    let horizon = horizon(radar.height, ship.hull.length * 0.15);
+    // Against a ship of about its own size.
+    let horizon = horizon(radar.height, 20.0);
     (horizon.min(radar.range), horizon * LISTENING)
 }
 

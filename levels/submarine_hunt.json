@@ -1,0 +1,231 @@
+{
+  "name": "Submarine hunt",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.3,
+    "cloud_base": 900,
+    "visibility_km": 28,
+    "sun_heading": 120,
+    "sun_elevation": 35
+  },
+  "ships": [
+    {
+      "ship": "supply",
+      "position": [
+        -34000,
+        0
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        600
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -34900,
+        -600
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        -35600,
+        0
+      ],
+      "heading": 90,
+      "group": "Convoy"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        -30500,
+        2000
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Close escort"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -30500,
+        -2000
+      ],
+      "heading": 90,
+      "group": "Close escort"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        -22000,
+        -1500
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Sweeper"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        -22000,
+        1500
+      ],
+      "heading": 90,
+      "loadout": "Submarine hunter",
+      "group": "Sweeper"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        -12000,
+        8000
+      ],
+      "heading": 90,
+      "group": "Shadow"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        6000,
+        -9000
+      ],
+      "heading": 250,
+      "group": "Red wolf one"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        16000,
+        9000
+      ],
+      "heading": 280,
+      "group": "Red wolf two"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        29000,
+        -9000
+      ],
+      "heading": 270,
+      "group": "Red wolf three"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Convoy",
+      "side": "ally",
+      "radar": "passive",
+      "automatic": true,
+      "speed": 12,
+      "orders": [
+        "move to 34000 0"
+      ]
+    },
+    {
+      "name": "Close escort",
+      "side": "ally",
+      "radar": "passive",
+      "towing": true,
+      "automatic": true,
+      "speed": 16,
+      "orders": [
+        "escort group 1"
+      ]
+    },
+    {
+      "name": "Sweeper",
+      "side": "ally",
+      "radar": "passive",
+      "towing": true,
+      "automatic": true,
+      "speed": 14,
+      "orders": [
+        "move to 30000 0"
+      ]
+    },
+    {
+      "name": "Shadow",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 10,
+      "orders": []
+    },
+    {
+      "name": "Red wolf one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 10,
+      "orders": []
+    },
+    {
+      "name": "Red wolf two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 10,
+      "orders": []
+    },
+    {
+      "name": "Red wolf three",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 10,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Bring your supply ships to the exit. Nothing is on the radar, but enemy submarines were seen leaving port. Your escorts have their towed sonars out and defend themselves.",
+    "zones": [
+      {
+        "name": "Exit",
+        "position": [
+          34000,
+          0
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "reach",
+          "zone": "Exit",
+          "share": 0.5,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 300
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 46,
+      "enemy_points": 0
+    },
+    "intel": "rough"
+  },
+  "land": []
+}

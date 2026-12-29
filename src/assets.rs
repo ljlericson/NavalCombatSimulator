@@ -111,6 +111,7 @@ impl Assets {
             }
         }
         scene.fleet.start_merchants();
+        scene.settle();
         scene.start_battle(level.battle.as_ref());
         problems
     }

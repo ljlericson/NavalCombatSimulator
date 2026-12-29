@@ -17,6 +17,8 @@ const STANDARD: &str = "Standard";
 
 pub struct Planning {
     /// The level that this is for.
+    designed: Level,
+    /// The same, with groups for submarines.
     level: Level,
     /// `None` to play with the ships that were placed in the level.
     rules: Option<TaskForceDef>,
@@ -39,7 +41,9 @@ impl Planning {
     /// With the choices from last time, if it was for the same level.
     pub fn new(level: &Level, catalog: &Catalog, seabed: &Seabed, last: Option<Self>) -> Self {
         let battle = level.battle.clone().unwrap_or_default();
-        let last = last.filter(|last| last.level == *level);
+        let last = last.filter(|last| last.designed == *level);
+        let designed = level.clone();
+        let level = &taskforce::with_submarine_groups(level, catalog);
         let (rules, intel, picks) = match last {
             Some(last) => (last.rules, last.intel, last.picks),
             None => {
@@ -49,6 +53,7 @@ impl Planning {
         };
         let time = SystemTime::now().duration_since(UNIX_EPOCH);
         let mut planning = Self {
+            designed,
             level: level.clone(),
             rules,
             intel,
@@ -62,7 +67,7 @@ impl Planning {
     }
 
     pub fn is_for(&self, level: &Level) -> bool {
-        self.level == *level
+        self.designed == *level
     }
 
     /// Is the player choosing ships, instead of playing with those that are
@@ -138,7 +143,7 @@ impl Planning {
         if cost > rules.points {
             Some(format!("{} points too many", cost - rules.points))
         } else if count == 0 {
-            Some("Take at least one warship".into())
+            Some("Take at least one ship".into())
         } else {
             None
         }
@@ -199,7 +204,12 @@ impl Planning {
             }
         } else {
             for (index, group) in self.level.groups.iter().enumerate() {
-                if group.side == Side::Ally {
+                let is_empty = self
+                    .level
+                    .ships
+                    .iter()
+                    .all(|s| s.group.as_ref() != Some(&group.name));
+                if group.side == Side::Ally && !is_empty {
                     ui.label(format!("   {}", self.describe_group(index, catalog)));
                 }
             }
@@ -299,9 +309,10 @@ impl Planning {
             picks.remove(index);
         }
         let room = total + self.enemy.len() + 8 < limits::SHIPS;
+        let below = taskforce::is_for_submarines(&self.level, catalog, group);
         ui.horizontal_wrapped(|ui| {
             for (id, ship) in &catalog.ships {
-                if ship.class != ShipClass::Warship {
+                if !ship.class.is_combatant() || ship.dive.is_some() != below {
                     continue;
                 }
                 let text = format!("+ {} ({})", ship.name, ship.cost);
@@ -354,8 +365,20 @@ fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
             "Click a group to command it. An active radar finds ships up to the horizon, but \
              can be heard from much further away. When missiles come in, an alarm sounds and you \
              decide: prepare an intercept, or wait and save the interceptors. Your ships ask \
-             before they fire missiles; only CIWS, chaff and flares are used without asking. A chaff screen hides a \
-             group from radar for ten minutes, which is enough to break off.",
+             before they fire missiles; only CIWS, chaff and flares are used without asking. A \
+             chaff screen hides a group from radar for ten minutes, which is enough to break off.",
+        );
+        ui.add_space(4.0);
+        ui.weak(
+            "Submarines can't be seen while they are deep. Keep yours slow and quiet, follow a \
+             contact by sonar until you know where it is, get within about 15 km and fire \
+             torpedoes. To find those of the enemy, let your ships take out their towed sonars \
+             and go slowly.",
+        );
+        ui.add_space(4.0);
+        ui.weak(
+            "Too much to do at once? Set a group to automatic: it defends itself without asking, \
+             proposes targets, and still asks before it attacks.",
         );
     });
 }

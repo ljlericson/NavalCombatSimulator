@@ -1,0 +1,11 @@
+Model Information:
+* title:	Columbia-class Submarine (SSBN-826)
+* source:	https://sketchfab.com/3d-models/columbia-class-submarine-ssbn-826-c20eba8d112a4260b076036012fda80a
+* author:	Anonuser383583934 (https://sketchfab.com/TnTmachine2011)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Columbia-class Submarine (SSBN-826)" (https://sketchfab.com/3d-models/columbia-class-submarine-ssbn-826-c20eba8d112a4260b076036012fda80a) by Anonuser383583934 (https://sketchfab.com/TnTmachine2011) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

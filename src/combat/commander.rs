@@ -8,15 +8,16 @@
 
 use glam::Vec2;
 
-use crate::combat::fire_control::{Answer, FireControl, Plan, Purpose, Request, available};
+use crate::combat::fire_control::{self, Answer, FireControl, Plan, Purpose, Request, available};
 use crate::combat::projectiles::{Projectiles, Target};
 use crate::combat::random::Random;
 use crate::combat::scenario::{Goal, Scenario};
 use crate::combat::sensors::{Contact, Picture};
+use crate::combat::submarines::Hunt;
 use crate::combat::weapons::{MountKind, Role};
 use crate::data::{ShipClass, Side, limits};
 use crate::fleet::{Fleet, When};
-use crate::orders::{Order, RadarMode};
+use crate::orders::{Order, RadarMode, SonarMode};
 
 /// Seconds between decisions, and until a request is answered.
 const THINK: f32 = 3.0;
@@ -45,6 +46,9 @@ const CLOSE: f32 = 25_000.0;
 const RELOAD: f32 = 90.0;
 /// A new destination has to be this different from the last one.
 const NEW_COURSE: f32 = 3000.0;
+/// Seconds that active sonar and towed sonars stay in use after a submarine was
+/// noticed.
+const SUBMARINE_ALERT: f32 = 900.0;
 /// How far from the middle of the map to search.
 const SEARCH_AREA: f32 = 25_000.0;
 
@@ -106,6 +110,9 @@ struct GroupState {
     alert_until: f32,
     /// When a chaff screen makes sense again.
     next_screen: f32,
+    /// Until when it expects a submarine close by.
+    hunted_until: f32,
+    hunt: Hunt,
 }
 
 pub struct Commander {
@@ -151,6 +158,16 @@ impl Commander {
                 continue;
             }
             let center = fleet.center(group).unwrap_or_default();
+            if fleet.is_submarine_group(group) {
+                let hunting = self.prey(scenario);
+                let objective = self.objective(fleet, group, scenario);
+                let contacts = &picture.contacts;
+                let hunt = &mut self.groups[group].hunt;
+                hunt.command(
+                    self.time, group, fleet, contacts, hunting, objective, random,
+                );
+                continue;
+            }
             let missiles = missiles_left(fleet, group);
             let charge = self.charge(fleet, group, scenario);
             let hunting = self.prey(scenario);
@@ -158,7 +175,7 @@ impl Commander {
             let armed = is_armed(fleet, group);
             let situation = Situation {
                 has_objective: self.objective(fleet, group, scenario).is_some(),
-                contacts: picture.contacts.len(),
+                contacts: picture.contacts.iter().filter(|c| !is_submarine(c)).count(),
                 losses: scenario.losses(self.side, fleet),
                 armed,
                 has_charge: charge.is_some(),
@@ -178,6 +195,7 @@ impl Commander {
             }
             self.use_screen(intent, group, center, fleet, nearest, projectiles);
             self.use_radar(intent, group, fleet, picture, projectiles);
+            self.use_sonar(group, center, fleet, picture, projectiles);
             if intent != Intent::Withdraw && armed {
                 self.attack(group, center, fleet, picture, projectiles, hunting);
             }
@@ -211,7 +229,9 @@ impl Commander {
         }
         let own =
             |g: usize| fleet.groups[g].side == self.side && !fleet.groups[g].members.is_empty();
-        let warships = |g: &usize| own(*g) && !fleet.has_class(*g, ShipClass::Supply);
+        let warships = |g: &usize| {
+            own(*g) && !fleet.is_submarine_group(*g) && !fleet.has_class(*g, ShipClass::Supply)
+        };
         if (0..group).filter(warships).count() % 2 == 1 {
             return None;
         }
@@ -357,6 +377,47 @@ impl Commander {
         }
     }
 
+    /// Towed sonars slow a group down, and active sonar gives it away. So they
+    /// are only for when there is nothing else to fear, or a submarine.
+    fn use_sonar(
+        &mut self,
+        group: usize,
+        center: Vec2,
+        fleet: &mut Fleet,
+        picture: &Picture,
+        projectiles: &Projectiles,
+    ) {
+        let torpedo = projectiles.flying.iter().any(|p| {
+            p.side != self.side
+                && p.is_torpedo()
+                && p.is_noticed_by(self.side)
+                && p.flat().distance(center) < CLOSE
+        });
+        let mut contacts = picture.contacts.iter();
+        let submarine = contacts
+            .any(|c| is_submarine(c) && c.age < 300.0 && c.position.distance(center) < CLOSE);
+        let state = &mut self.groups[group];
+        if torpedo || submarine {
+            state.hunted_until = self.time + SUBMARINE_ALERT;
+        }
+        let is_hunted = self.time < state.hunted_until;
+        let is_busy = self.time < state.alert_until
+            || picture.contacts.iter().any(|c| {
+                !is_submarine(c) && c.age < 300.0 && c.position.distance(center) < RADAR_REACH
+            });
+        let out = is_hunted || !is_busy;
+        if fleet.groups[group].towing != out {
+            fleet.give(group, Order::TowedSonar { out }, When::Now);
+        }
+        let mode = match is_hunted {
+            true => SonarMode::Active,
+            false => SonarMode::Passive,
+        };
+        if fleet.groups[group].sonar != mode {
+            fleet.give(group, Order::Sonar { mode }, When::Now);
+        }
+    }
+
     fn attack(
         &mut self,
         group: usize,
@@ -390,6 +451,9 @@ impl Commander {
             })
         };
         let place = |contact: &Contact| {
+            if is_submarine(contact) {
+                return !fire_control::attack_options(fleet, group, contact, 1).is_empty();
+            }
             let missiles = available(fleet, group, Role::AntiShip, contact.position);
             let in_reach = missiles
                 .iter()
@@ -472,14 +536,20 @@ fn is_armed(fleet: &Fleet, group: usize) -> bool {
         .any(|mount| !matches!(mount.kind, MountKind::Decoys | MountKind::Ciws))
 }
 
+fn is_submarine(contact: &Contact) -> bool {
+    contact.class == Some(ShipClass::Submarine)
+}
+
 /// How far away a contact is. Prey seems closer than it is.
-fn attraction(contact: &Contact, from: Vec2, hunting: Option<ShipClass>) -> f32 {
+pub fn attraction(contact: &Contact, from: Vec2, hunting: Option<ShipClass>) -> f32 {
     let prey = hunting.is_some() && contact.class == hunting;
     contact.position.distance(from) * if prey { APPETITE } else { 1.0 }
 }
 
 fn nearest_contact(picture: &Picture, from: Vec2, hunting: Option<ShipClass>) -> Option<&Contact> {
-    picture.contacts.iter().min_by(|a, b| {
+    // Nobody goes near a submarine who doesn't have to.
+    let ships = picture.contacts.iter().filter(|c| !is_submarine(c));
+    ships.min_by(|a, b| {
         let distance = |contact: &Contact| attraction(contact, from, hunting);
         distance(a).total_cmp(&distance(b))
     })

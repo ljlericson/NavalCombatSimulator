@@ -8,8 +8,8 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use crate::camera::Camera;
 use crate::combat::Battle;
 use crate::combat::scenario::BattleDef;
-use crate::combat::sensors::{Contact, Standing};
-use crate::data::{Catalog, GroupRole, Level, ShipClass, Side};
+use crate::combat::sensors::{self, Contact};
+use crate::data::{Catalog, GroupRole, Level, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
 use crate::fleet::Fleet;
@@ -163,6 +163,12 @@ impl Scene {
         self.battle = Battle::new(rules.cloned().unwrap_or_default(), &self.fleet, seed);
     }
 
+    /// Put the submarines where their orders say, before anybody sees them.
+    pub fn settle(&mut self) {
+        self.fleet.settle(&self.seabed);
+        self.place_ships();
+    }
+
     /// Take over groups and rules that were edited while the game goes on.
     /// Returns what is wrong with them.
     pub fn apply_groups(&mut self, level: &Level, catalog: &Catalog) -> Vec<String> {
@@ -198,22 +204,9 @@ impl Scene {
             && (!self.has_fog() || self.fleet.side_of(ship) == Some(Side::Ally))
     }
 
-    /// Are there neutral vessels, so that not every contact is an enemy?
-    pub fn has_bystanders(&self) -> bool {
-        self.fleet.groups.iter().any(|g| g.side == Side::Neutral)
-    }
-
     /// Is this an enemy, as far as the player can know?
     pub fn is_enemy(&self, contact: &Contact) -> bool {
-        match contact.standing {
-            Standing::Hostile => true,
-            Standing::Harmless => false,
-            Standing::Unknown => {
-                let is_naval =
-                    matches!(contact.class, Some(ShipClass::Warship | ShipClass::Supply));
-                is_naval || !self.has_bystanders()
-            }
-        }
+        sensors::is_hostile(contact, &self.fleet)
     }
 
     /// Can the player give orders to this group?
@@ -245,11 +238,14 @@ impl Scene {
         let Some(ship) = self.anchor() else {
             return;
         };
-        let place = self.fleet.ships[ship].position;
+        let (place, depth) = {
+            let ship = &self.fleet.ships[ship];
+            (ship.position, ship.depth)
+        };
         let camera = &mut self.camera.position;
         let at = Vec2::new(camera.x, camera.z);
         let at = place + (at - place).clamp_length_max(TETHER);
-        *camera = Vec3::new(at.x, camera.y.clamp(-20.0, HIGHEST), at.y);
+        *camera = Vec3::new(at.x, camera.y.clamp(-20.0 - depth * 1.3, HIGHEST), at.y);
     }
 
     fn insert(&mut self, object: Object) -> ObjectId {
@@ -367,15 +363,14 @@ impl Scene {
                 .update(step, &mut self.fleet, &self.seabed, visibility);
             let mut needs_player = false;
             for event in events {
-                needs_player |= matches!(
-                    event,
-                    GameEvent::MissileWarning(_)
-                        | GameEvent::FireRequested { .. }
-                        | GameEvent::BattleOver { .. }
-                );
-                if matches!(event, GameEvent::MissileWarning(_)) && self.pause_on_alert {
-                    self.paused = true;
-                }
+                let is_urgent =
+                    matches!(&event, GameEvent::MissileWarning(warning) if !warning.handled);
+                needs_player |= is_urgent
+                    || matches!(
+                        event,
+                        GameEvent::FireRequested { .. } | GameEvent::BattleOver { .. }
+                    );
+                self.paused |= is_urgent && self.pause_on_alert;
                 self.events.push(event);
             }
             if needs_player {
@@ -390,8 +385,13 @@ impl Scene {
     fn spray(&mut self, dt: f32) {
         let camera = Vec2::new(self.camera.position.x, self.camera.position.z);
         for ship in &self.fleet.ships {
-            if !ship.damage.is_lost() && ship.position.distance(camera) < SPRAY_RANGE {
+            if ship.damage.is_lost() || ship.position.distance(camera) > SPRAY_RANGE {
+                continue;
+            }
+            if !ship.is_submerged() {
                 self.battle.effects.bow_spray(ship, dt);
+            } else if ship.is_near_surface() {
+                self.battle.effects.masts(ship, dt);
             }
         }
     }
@@ -437,6 +437,8 @@ mod tests {
             turning_radius: 250.0,
             displacement: 8000.0,
             class: Default::default(),
+            noise: 1.0,
+            dive: None,
         };
         let sea = Sea::now(&scene.environment, &[]);
         (Ship::new(hull, 0, Vec2::ZERO, 0.0, &sea), object())

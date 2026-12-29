@@ -81,6 +81,12 @@ impl Camera {
         });
     }
 
+    /// The same for something this many metres below the surface.
+    pub fn dive_to(&mut self, target: Vec2, depth: f32) {
+        self.visit(target, 170.0);
+        self.position.y -= depth;
+    }
+
     /// The spot on the sea in the middle of the view, or one some way ahead if
     /// the camera isn't looking down at the sea.
     pub fn sea_in_view(&self) -> Vec2 {

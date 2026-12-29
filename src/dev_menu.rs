@@ -12,7 +12,7 @@ use crate::data::{
     level_path, limits, slug,
 };
 use crate::import_ui::ImportUi;
-use crate::orders::RadarMode;
+use crate::orders::{Depth, RadarMode};
 use crate::scene::Scene;
 use crate::settings::Graphics;
 use crate::taskforce;
@@ -184,7 +184,7 @@ impl DevMenu {
                 egui::CollapsingHeader::new(format!("Naval groups ({})", self.level.groups.len()))
                     .id_salt("groups")
                     .default_open(true)
-                    .show(ui, |ui| self.group_section(ui, command));
+                    .show(ui, |ui| self.group_section(ui, command, catalog));
                 egui::CollapsingHeader::new("Battle")
                     .default_open(true)
                     .show(ui, |ui| self.battle_section(ui, scene, catalog));
@@ -438,7 +438,7 @@ impl DevMenu {
         }
     }
 
-    fn group_section(&mut self, ui: &mut Ui, command: &mut Command) {
+    fn group_section(&mut self, ui: &mut Ui, command: &mut Command, catalog: &Catalog) {
         for (index, group) in self.level.groups.iter_mut().enumerate() {
             let is_member = |ship: &&ShipPlacement| ship.group.as_ref() == Some(&group.name);
             let ships = self.level.ships.iter().filter(is_member).count();
@@ -469,6 +469,38 @@ impl DevMenu {
                 };
                 if ui.selectable_label(selected, text).clicked() {
                     command.select_group(index);
+                }
+            });
+            if !group.role.is_naval() {
+                continue;
+            }
+            let ships = self.level.ships.iter().filter(is_member);
+            let ships = ships.filter_map(|ship| catalog.ships.get(&ship.ship));
+            let has_submarines = ships.clone().any(|ship| ship.dive.is_some());
+            let has_towed = ships.clone().any(|ship| ship.towed_sonar.is_some());
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.checkbox(&mut group.automatic, "Automatic")
+                    .on_hover_text(
+                        "Defends itself without asking and proposes targets. The player can change \
+                     that during the battle.",
+                    );
+                if has_towed {
+                    ui.checkbox(&mut group.towing, "Towed sonar")
+                        .on_hover_text("Is out when the battle starts");
+                }
+                if has_submarines {
+                    ComboBox::from_id_salt(("depth", index))
+                        .width(70.0)
+                        .selected_text(format!("{:?}", group.depth))
+                        .show_ui(ui, |ui| {
+                            for depth in [Depth::Surface, Depth::Periscope, Depth::Deep] {
+                                let name = format!("{depth:?}");
+                                ui.selectable_value(&mut group.depth, depth, name);
+                            }
+                        })
+                        .response
+                        .on_hover_text("How deep its submarines start");
                 }
             });
         }
