@@ -6,12 +6,15 @@
 use glam::{Vec2, Vec3};
 
 use crate::combat::random::Random;
+use crate::noises::{Kind, Noise};
 use crate::ship::Ship;
 use crate::waves::{MOST_RIPPLES, Ripple, Sea};
 use crate::wind;
 
 /// More than this are never shown at once.
 pub const MOST: usize = 24_000;
+/// Noises that nobody has listened to yet. In tests nobody ever does.
+const MOST_NOISES: usize = 128;
 /// Seconds of battle after which they are moved, if not sooner.
 const LONGEST_STEP: f32 = 0.1;
 /// How quickly smoke mixes with the air around it: metres per second that a puff
@@ -146,6 +149,8 @@ pub struct Effects {
     particles: Vec<Particle>,
     /// Rings on the water.
     pub ripples: Vec<Ripple>,
+    /// What has made a noise since somebody last listened.
+    pub noises: Vec<Noise>,
     /// Ten metres above the sea, in metres per second.
     pub wind: Vec2,
     /// Share of the spray that the graphics settings allow.
@@ -161,6 +166,7 @@ impl Default for Effects {
         Self {
             particles: Vec::new(),
             ripples: Vec::new(),
+            noises: Vec::new(),
             wind: Vec2::ZERO,
             spray: 1.0,
             time: 0.0,
@@ -173,6 +179,17 @@ impl Default for Effects {
 impl Effects {
     pub fn particles(&self) -> &[Particle] {
         &self.particles
+    }
+
+    /// Something can be heard. A strength of 1 is usual.
+    pub fn noise(&mut self, kind: Kind, position: Vec3, strength: f32) {
+        if self.noises.len() < MOST_NOISES {
+            self.noises.push(Noise {
+                kind,
+                position,
+                strength,
+            });
+        }
     }
 
     /// Smoke doesn't need the short steps of the battle, and there is a lot of it.
@@ -333,6 +350,7 @@ impl Effects {
     pub fn trail(&mut self, from: Vec3, to: Vec3) {
         let way = to - from;
         let forward = way.normalize_or_zero();
+        self.noise(Kind::Ciws, from, 1.0);
         // The exhaust shoots out backwards, but the air soon stops it.
         let velocity = self.scatter() * 2.2 - forward * 9.0;
         let life = self.range(38.0, 65.0);
@@ -368,6 +386,7 @@ impl Effects {
     /// The blast of a rocket that leaves its launcher in this direction.
     pub fn launch(&mut self, position: Vec3, direction: Vec3) {
         let forward = direction.normalize_or(Vec3::Y);
+        self.noise(Kind::MissileLaunch, position, 1.0);
         self.flash(position + forward * 3.0, 16.0, 0.5);
         // Upright launchers blow the exhaust out at the top, where it spreads
         // over the deck. Others blow it out at the back.
@@ -451,6 +470,7 @@ impl Effects {
 
     /// Decoys fired from a ship that open at `bloom`.
     pub fn decoys(&mut self, from: Vec3, bloom: Vec3, chaff: bool, flares: bool) {
+        self.noise(Kind::Decoys, from, 1.0);
         self.rocket(from, bloom, 1.5);
         if chaff {
             for _ in 0..12 {
@@ -490,6 +510,7 @@ impl Effects {
 
     /// Chaff and flares that a helicopter leaves behind.
     pub fn aircraft_decoys(&mut self, at: Vec3, velocity: Vec3, chaff: bool, flares: bool) {
+        self.noise(Kind::Decoys, at, 0.7);
         if chaff {
             for _ in 0..5 {
                 let velocity = velocity * 0.15 + self.scatter() * 4.0;
@@ -550,6 +571,8 @@ impl Effects {
     pub fn muzzle(&mut self, position: Vec3, direction: Vec3, warhead: f32) {
         let forward = direction.normalize_or(Vec3::X);
         let size = if warhead < 1.0 { 0.8 } else { 3.5 };
+        let is_small = warhead < 1.0;
+        self.noise(Kind::Gun, position, if is_small { 0.3 } else { 1.0 });
         self.add(Particle {
             shape: Shape::Glow,
             position: position + forward * size,
@@ -583,6 +606,7 @@ impl Effects {
 
     /// `size` is roughly the radius of the fireball in metres.
     pub fn explosion(&mut self, position: Vec3, size: f32) {
+        self.noise(Kind::Explosion, position, (size / 20.0).sqrt().min(1.4));
         self.flash(position, size * 3.2, 0.28);
         // Everything flies off quickly, but the air stops it within a second.
         // The burning gas rolls upwards while it cools down to black smoke.
@@ -675,6 +699,7 @@ impl Effects {
     /// Something falls into the water, or explodes below it. `size` is the
     /// radius of what it throws up, in metres.
     pub fn splash(&mut self, position: Vec3, size: f32) {
+        self.noise(Kind::Splash, position, (size / 14.0).sqrt().min(1.4));
         self.ring(position, size);
         // The column: thin jets that reach high, among wider ones that don't.
         let count = (size * 4.0) as usize;

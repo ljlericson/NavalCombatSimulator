@@ -879,6 +879,7 @@ mod tests {
             displacement: 8000.0,
             class: ShipClass::Warship,
             noise: 1.0,
+            echo: 10_000.0,
             dive: None,
             flight_deck: None,
         };

@@ -49,6 +49,10 @@ want to make.
   planned or random enemy. You choose how much intelligence you get about it.
 - **Radar cuts both ways.** An active radar sees ships up to the horizon, but is heard
   from much further away. Hills and the curve of the Earth block it.
+- **Stealth.** Every ship has its own radar cross section. A Type 26 frigate comes much
+  closer than a Ticonderoga cruiser before radar finds it, most of all if it points its bow
+  at the enemy. Missiles prefer the ship that shines brighter, chaff works better for a ship
+  that is hard to see, and waves and rain hide what is small.
 - **A tactical map.** Radar, sonar, lookouts and reports all end up on one map. Open it on
   the whole screen, drag it around, zoom in until you see the shapes of the ships, and
   send your groups anywhere with a right click.
@@ -71,6 +75,11 @@ want to make.
   Sound.
 - **Music that follows the battle.** It is calm while nothing is going on, tense once
   enemies are found, and hectic while missiles are in the air.
+- **Sound that travels.** It takes three seconds for each kilometre, so you see a distant
+  hit long before you hear it. Missiles can be heard from many kilometres away, howl as they
+  come closer and drop in pitch as they pass. The ones that are faster than sound arrive
+  first, and their bang after them. Explosions roll on, echo from the mountains, and are
+  muffled behind them. You hear nothing that your side doesn't know about.
 - **A level editor** inside the game, with these game modes: fleet action, assault,
   defence, breakout, strait control, shipping lane, and three kinds of escort: bring a convoy through,
   protect ships while they unload, or raid the enemy's convoy.
@@ -150,6 +159,7 @@ skips all of that.
 | Double click | Select a ship's whole group; in the list of groups, look at it |
 | Double click on the patrol plane, or Look at | Fly along with it: hold the right mouse button to look around. Esc or Leave brings you back |
 | Search..., then click on the map or the sea | Send the patrol plane there |
+| 1 to 9 | Select a group, by its number in the list; again to look at it |
 | M | The map on the whole screen, and back |
 | Drag, scroll on the map | Look around and zoom |
 | Right click on the map | Send the selected group there; with Shift, after its other orders |
@@ -185,8 +195,19 @@ Everything is JSON, and mistakes are reported in the editor.
   from how many metres away it sees which type a warship is
 - `levels/`: levels, easiest to make in the editor. A group can start with `"automatic"`,
   `"towing"` (both `true` or `false`) and `"depth"` (`"surface"`, `"periscope"` or `"deep"`)
+- `assets/sounds/`: `.wav` or `.mp3` files for what happens in the world, which aren't
+  included yet; the game runs without them. They are named after what they are for. The name has to begin with one of these words. If there are several of a
+  kind, like `gun_1.wav` and `gun_2.wav`, the game picks one at random. What has no file stays silent.
+  - Once: `missile_launch`, `sonic_boom`, `gun`, `explosion`, `explosion_far`, `hit`,
+    `decoys`, `torpedo_launch`, `sonar_ping`, `splash`, `thunder`
+  - Repeating without a gap: `missile_flying`, `ciws`, `ship_engine`, `bow_wave`,
+    `helicopter`, `jet` (or `poseidon`), `fire`, `wind`, `rain`. The game makes these equally
+    loud all the way and adds the Doppler effect itself, so recordings of something that
+    stays in one place work best.
+  - `helicopter_startup`: the 20 seconds before it takes off. `turbine_startup` is used if
+    there is none.
 - `assets/audio/`: the music, which isn't included yet; without it the game only has
-  alarms. Every `.mp3` or `.wav` needs a `.json` with the same name that says what it is
+  alarms and sounds. Every `.mp3` or `.wav` needs a `.json` with the same name that says what it is
   for: `{ "class": "battle", "low": 0, "medium": 502, "high": 1046 }`
   - `class`: `menu` for the home screen and the level editor, `battle` for the game. If there are several of a
     class, the game picks one at random.
@@ -218,10 +239,16 @@ For submarine warfare, a `ship.json` can have:
 Other optional parts of a `ship.json`:
 
 ```json
+"radar_cross_section": 1200,
 "paint": [0.4, 0.42, 0.44],
 "flight_deck": [0, 4.1, -55.4]
 ```
 
+- `radar_cross_section`: in square metres, averaged over all directions. It is smaller from
+  ahead and larger from the side. Without it, the ship reflects as much as others of its
+  weight.
+- `surface_range`, inside `radar`: how many metres away it can find a ship of 10,000 m²
+  (40,000 without it). The horizon may be closer.
 - `paint`: a colour for models that come without one
 - `flight_deck`: where a helicopter stands, in metres to starboard, up and forward of the
   middle of the ship. Only ships with this can take one along.

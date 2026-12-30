@@ -17,10 +17,12 @@
   "class": "warship",
   "cost": 12,
   "noise": 0.95,
+  "radar_cross_section": 3500,
   "radar": {
     "name": "Type 346B",
     "height": 20,
     "range": 320000,
+    "surface_range": 45000,
     "channels": 4
   },
   "sonar": {

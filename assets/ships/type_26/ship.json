@@ -22,10 +22,12 @@
     -57
   ],
   "noise": 0.7,
+  "radar_cross_section": 1200,
   "radar": {
     "name": "Artisan 3D",
     "height": 28,
     "range": 200000,
+    "surface_range": 42000,
     "channels": 4
   },
   "sonar": {

@@ -6,6 +6,7 @@ use glam::{Quat, Vec2, Vec3};
 
 use crate::combat::damage::Hit;
 use crate::combat::decoys::Decoys;
+use crate::combat::radar;
 use crate::combat::random::Random;
 use crate::combat::sensors;
 use crate::combat::weapons::{MountKind, Munition, PLANE, Role, Seeker};
@@ -13,6 +14,7 @@ use crate::data::Side;
 use crate::effects::{Effects, Engine};
 use crate::fleet::Fleet;
 use crate::navigation::Seabed;
+use crate::noises::Kind;
 use crate::ship::Ship;
 
 /// Missiles climb out of their launcher for this long before they turn.
@@ -26,6 +28,12 @@ const POINT_DEFENCE_BOOSTER: f32 = 3.0;
 const TERRAIN_CLEARANCE: f32 = 40.0;
 /// Metres that a missile flies on after it passed a decoy.
 const BEYOND_DECOY: f32 = 1200.0;
+/// Metres. Of ships that are about this close together, a radar seeker picks the
+/// brightest one.
+const CLOSE_TOGETHER: f32 = 800.0;
+/// Least share of its range at which a seeker finds ships that hardly show on
+/// radar, if it has an infrared eye too.
+const WITH_AN_EYE: f32 = 0.7;
 /// Share of its range at which a seeker with an infrared eye sees through chaff.
 const THROUGH_CHAFF: f32 = 0.35;
 /// Metres to search beyond the place where the target should have been.
@@ -207,6 +215,17 @@ impl Projectile {
             Seeker::Infrared => true,
             Seeker::Both if from.distance(to) < self.munition.seeker_range * THROUGH_CHAFF => true,
             _ => !decoys.blocks(from, to),
+        }
+    }
+
+    /// How well its seeker sees a ship from here, compared to a usual one.
+    fn brightness(&self, ship: &Ship) -> f32 {
+        let brightness = radar::brightness(ship, self.flat());
+        match self.munition.seeker {
+            _ if self.is_torpedo() => 1.0,
+            Seeker::Sound | Seeker::Infrared => 1.0,
+            Seeker::Radar => brightness,
+            Seeker::Both => brightness.max(WITH_AN_EYE),
         }
     }
 
@@ -711,7 +730,10 @@ impl Projectile {
             }
         }
         let ready = !self.lured && self.is_attack() && (self.age > BOOST * 3.0 || is_torpedo);
-        if locked.is_none() && ready && here.distance(*aim) < self.munition.seeker_range {
+        if locked.is_none()
+            && ready
+            && here.distance(*aim) < self.munition.seeker_range * radar::BRIGHTEST
+        {
             let height = self.position.y.max(8.0);
             let found = fleet.ships.iter().enumerate().filter(|(index, ship)| {
                 let way = ship.position - here;
@@ -719,7 +741,7 @@ impl Projectile {
                 fleet.side_of(*index).is_some_and(|side| side != self.side)
                     && !ship.damage.is_lost()
                     && (is_torpedo || !ship.is_submerged())
-                    && way.length() < self.munition.seeker_range
+                    && way.length() < self.munition.seeker_range * self.brightness(ship)
                     && heading.dot(way.normalize_or_zero()) > 0.6
                     && self.sees_through(decoys, here, ship.position)
                     && (is_torpedo
@@ -731,7 +753,11 @@ impl Projectile {
             });
             *locked = found
                 .min_by(|a, b| {
-                    let distance = |ship: &Ship| ship.position.distance_squared(*aim);
+                    // Radars take the brighter of two that are about as close.
+                    let distance = |ship: &Ship| {
+                        let away = ship.position.distance(*aim) + CLOSE_TOGETHER;
+                        away / self.brightness(ship)
+                    };
                     distance(a.1).total_cmp(&distance(b.1))
                 })
                 .map(|(index, _)| index);
@@ -833,6 +859,7 @@ impl Projectile {
             if let Some((along, across)) = touched {
                 let height = if is_torpedo { 0.5 } else { 5.0 };
                 let at = Vec3::new(self.position.x, height, self.position.z);
+                effects.noise(Kind::Hit, at, 1.0);
                 if ship.depth < MUFFLED {
                     effects.explosion(at, 22.0);
                 }

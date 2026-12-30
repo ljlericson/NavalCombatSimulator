@@ -221,7 +221,12 @@ pub struct RadarDef {
     pub name: String,
     /// Of the antenna above the sea. Decides how far away the horizon is.
     pub height: f32,
+    /// How far away it follows aircraft and missiles.
     pub range: f32,
+    /// How far away it tells a usual ship from the waves. See `radar.rs`: others are
+    /// found from further away, or only when they are closer.
+    #[serde(default = "default_surface_range")]
+    pub surface_range: f32,
     /// Interceptors that it can guide at the same time. This is what makes
     /// large salvos hard to stop.
     #[serde(default = "default_channels")]
@@ -263,6 +268,10 @@ fn default_deploy_time() -> f32 {
 
 fn one() -> f32 {
     1.0
+}
+
+fn default_surface_range() -> f32 {
+    40_000.0
 }
 
 fn default_channels() -> u32 {

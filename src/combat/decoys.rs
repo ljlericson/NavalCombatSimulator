@@ -9,6 +9,7 @@ use std::rc::Rc;
 use glam::{Vec2, Vec3};
 
 use crate::combat::projectiles::Projectiles;
+use crate::combat::radar;
 use crate::combat::random::Random;
 use crate::combat::sensors::Picture;
 use crate::combat::weapons::{Munition, Role, Seeker};
@@ -199,6 +200,8 @@ impl Decoys {
             effects.decoys(deck, bloom, chaff > 0.0, flares > 0.0);
 
             let mut lured = 0;
+            let ship = &fleet.ships[index];
+            let chaff = radar::chaff(chaff, ship, from);
             for missile in &mut incoming {
                 let chance = match missile.munition.seeker {
                     Seeker::Radar => chaff,
@@ -378,7 +381,15 @@ mod tests {
                 decoys.update(1.0, fleet, &pictures, missiles, effects, &mut random);
                 for side in [Side::Ally, Side::Enemy] {
                     let picture = &mut pictures[side as usize];
-                    picture.update(side, 1.0, fleet, &seabed, &decoys, 20_000.0, &mut random);
+                    picture.update(
+                        side,
+                        1.0,
+                        fleet,
+                        &seabed,
+                        &decoys,
+                        radar::Weather::clear(),
+                        &mut random,
+                    );
                 }
             }
             [Side::Ally, Side::Enemy].map(|side| {

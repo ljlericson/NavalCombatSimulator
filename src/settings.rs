@@ -77,6 +77,8 @@ pub struct Graphics {
     pub vsync: bool,
     /// Of the alarms, 0 to 1.
     pub volume: f32,
+    /// Of everything that can be heard in the world, 0 to 1.
+    pub effects: f32,
     /// Of the music, 0 to 1.
     pub music: f32,
 }
@@ -99,6 +101,7 @@ impl Default for Graphics {
             smooth_edges: true,
             vsync: true,
             volume: 0.5,
+            effects: 0.7,
             music: 0.4,
         }
     }
@@ -119,6 +122,7 @@ impl Graphics {
         let same = Self {
             vsync: self.vsync,
             volume: self.volume,
+            effects: self.effects,
             music: self.music,
             ..Self::default()
         };
@@ -186,6 +190,7 @@ impl Graphics {
     pub fn show(&mut self, ui: &mut Ui) {
         for (volume, name) in [
             (&mut self.music, "Music volume"),
+            (&mut self.effects, "Sound effects volume"),
             (&mut self.volume, "Alarm volume"),
         ] {
             ui.add(percent(volume, 0.0..=1.0).text(name));
@@ -256,6 +261,7 @@ impl Graphics {
         self.tree_distance = limit(self.tree_distance, Self::TREE_DISTANCE);
         self.terrain_detail = limit(self.terrain_detail, Self::TERRAIN_DETAIL);
         self.volume = limit(self.volume, 0.0..=1.0);
+        self.effects = limit(self.effects, 0.0..=1.0);
         self.music = limit(self.music, 0.0..=1.0);
         self.cloud_steps = self
             .cloud_steps

@@ -455,6 +455,24 @@ impl Scene {
         helicopters.chain(planes)
     }
 
+    /// The aircraft that the player can see: a number for each, where they are, and
+    /// whether they are planes instead of helicopters.
+    pub fn aircraft_in_sight(&self) -> impl Iterator<Item = (usize, Vec3, bool)> {
+        let helicopters = self.fleet.helicopters.iter().zip(&self.helicopters);
+        let helicopters = helicopters
+            .enumerate()
+            .filter(|(_, (helicopter, craft))| {
+                helicopter.is_airborne() && !craft.objects.is_empty()
+            })
+            .map(|(i, (helicopter, _))| (i, helicopter.position, false));
+        let planes = self.fleet.planes.iter().zip(&self.planes);
+        let planes = planes
+            .enumerate()
+            .filter(|(_, (_, craft))| !craft.objects.is_empty())
+            .map(|(i, (plane, _))| (i, plane.position, true));
+        helicopters.chain(planes)
+    }
+
     /// The first ship that a ray hits, as an index into the fleet.
     pub fn ship_on(&self, ray: &Ray) -> Option<usize> {
         let ships = self.fleet.ships.iter().enumerate();
@@ -486,7 +504,7 @@ impl Scene {
     }
 
     /// Distance to the first land on a ray.
-    fn ground_on(&self, ray: &Ray, furthest: f32) -> Option<f32> {
+    pub fn ground_on(&self, ray: &Ray, furthest: f32) -> Option<f32> {
         let mut distance = 0.0;
         while distance < furthest.min(FURTHEST) {
             let at = ray.origin + ray.direction * distance;
@@ -529,10 +547,10 @@ impl Scene {
                 self.battle.effects.spindrift(camera, &sea, step);
                 self.spray(step);
             }
-            let visibility = self.environment.visibility();
+            let sight = self.environment.sight();
             let events = self
                 .battle
-                .update(step, &mut self.fleet, &self.seabed, visibility);
+                .update(step, &mut self.fleet, &self.seabed, sight);
             let mut needs_player = false;
             for event in events {
                 let is_urgent =
@@ -748,6 +766,7 @@ mod tests {
             displacement: 8000.0,
             class: Default::default(),
             noise: 1.0,
+            echo: 10_000.0,
             dive: None,
             flight_deck: None,
         };

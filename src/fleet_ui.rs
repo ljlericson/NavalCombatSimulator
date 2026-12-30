@@ -18,10 +18,16 @@ const HEIGHT: f32 = 50.0;
 /// Points at the bottom that the map needs.
 const MAP_ROOM: f32 = 420.0;
 
-pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
-    let groups: Vec<usize> = (0..scene.fleet.groups.len())
+/// The groups in the list, which the number keys select.
+pub fn listed(scene: &Scene) -> Vec<usize> {
+    (0..scene.fleet.groups.len())
         .filter(|&group| scene.may_command(group) && scene.fleet.center(group).is_some())
-        .collect();
+        .collect()
+}
+
+pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
+    let groups = listed(scene);
+    let count = groups.len();
     let plane = scene.fleet.plane_of(Side::Ally);
     let has_plane = plane.is_some_and(|plane| plane.is_called());
     if groups.is_empty() && !has_plane {
@@ -37,8 +43,8 @@ pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
                 ui.label(theme::title("Your groups"));
                 ScrollArea::vertical().max_height(height).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    for group in groups {
-                        let card = card(ui, group, scene, command);
+                    for (place, group) in groups.into_iter().enumerate() {
+                        let card = card(ui, place, group, scene, command);
                         if card.clicked() {
                             command.select_group(group);
                         }
@@ -47,7 +53,7 @@ pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
                         }
                     }
                     if has_plane {
-                        let card = plane_card(ui, scene, command);
+                        let card = plane_card(ui, count, scene, command);
                         if card.as_ref().is_some_and(|card| card.clicked()) {
                             command.select_plane();
                         }
@@ -86,6 +92,8 @@ fn news(index: usize, scene: &Scene) -> Option<(String, Color32)> {
 
 /// What a card shows.
 struct Card {
+    /// In the list, for its key.
+    place: usize,
     name: String,
     is_selected: bool,
     /// What it is doing.
@@ -98,7 +106,13 @@ struct Card {
     bars: Vec<(f32, Color32, Color32)>,
 }
 
-fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Response {
+fn card(
+    ui: &mut Ui,
+    place: usize,
+    index: usize,
+    scene: &Scene,
+    command: &Command,
+) -> egui::Response {
     let group = &scene.fleet.groups[index];
     let ships = || group.members.iter().map(|&ship| &scene.fleet.ships[ship]);
 
@@ -144,6 +158,7 @@ fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Re
         (hull, color, theme::DANGER)
     });
     let card = Card {
+        place,
         name: group.name.clone(),
         is_selected: command.selected_group() == Some(index),
         doing: format!("{count} {what}, {doing}"),
@@ -155,7 +170,12 @@ fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Re
 }
 
 /// The plane from the airbase, while it is one of the groups.
-fn plane_card(ui: &mut Ui, scene: &Scene, command: &Command) -> Option<egui::Response> {
+fn plane_card(
+    ui: &mut Ui,
+    place: usize,
+    scene: &Scene,
+    command: &Command,
+) -> Option<egui::Response> {
     let plane = scene.fleet.plane_of(Side::Ally)?;
     let requests = &scene.battle.fire.requests;
     let asks = requests
@@ -176,6 +196,7 @@ fn plane_card(ui: &mut Ui, scene: &Scene, command: &Command) -> Option<egui::Res
     // How long it can stay.
     let fuel = (plane.fuel / plane.airframe.endurance).clamp(0.0, 1.0);
     let card = Card {
+        place,
         name: plane.airframe.name.clone(),
         is_selected: command.is_plane_selected(),
         doing: plane_doing(plane),
@@ -207,7 +228,15 @@ fn draw(ui: &mut Ui, card: &Card) -> egui::Response {
         right = theme::tag(&painter, egui::pos2(right, rect.top() + 6.0), text, *color) - 3.0;
     }
 
-    let left = rect.left() + 11.0;
+    // The key that selects it.
+    let mut left = rect.left() + 11.0;
+    if card.place < 9 {
+        let number = (card.place + 1).to_string();
+        let at = egui::pos2(left, rect.top() + 6.0);
+        let font = theme::display(11.0);
+        painter.text(at, egui::Align2::LEFT_TOP, number, font, theme::DIM);
+        left += 15.0;
+    }
     let line = |text: String, font: FontId, color: Color32, y: f32, end: f32| {
         let mut job = LayoutJob::single_section(text, TextFormat::simple(font, color));
         job.wrap = TextWrapping::truncate_at_width((end - left).max(10.0));
@@ -224,7 +253,7 @@ fn draw(ui: &mut Ui, card: &Card) -> egui::Response {
     line(text, small, color, 24.0, rect.right() - 6.0);
 
     let count = card.bars.len() as f32;
-    let width = (rect.width() - 17.0 - (count - 1.0) * 3.0) / count;
+    let width = (rect.right() - 6.0 - left - (count - 1.0) * 3.0) / count;
     for (i, (share, color, behind)) in card.bars.iter().enumerate() {
         let at = egui::pos2(left + i as f32 * (width + 3.0), rect.bottom() - 7.0);
         let bar = Rect::from_min_size(at, vec2(width, 3.0));
@@ -232,5 +261,5 @@ fn draw(ui: &mut Ui, card: &Card) -> egui::Response {
         let full = Rect::from_min_size(at, vec2(width * share, 3.0));
         painter.rect_filled(full, 1.0, *color);
     }
-    response.on_hover_text("Click to give orders, double click to look at it")
+    response.on_hover_text("Click or press its number to give orders. Twice to look at it.")
 }

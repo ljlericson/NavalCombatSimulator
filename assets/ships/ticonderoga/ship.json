@@ -26,10 +26,12 @@
     8.5,
     -38
   ],
+  "radar_cross_section": 150000,
   "radar": {
     "name": "AN/SPY-1B",
     "height": 20,
     "range": 320000,
+    "surface_range": 45000,
     "channels": 4
   },
   "sonar": {

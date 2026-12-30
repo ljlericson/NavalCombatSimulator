@@ -21,10 +21,12 @@
     "periscope": 11,
     "deep": 150
   },
+  "radar_cross_section": 500,
   "radar": {
     "name": "AN/BPS-16",
     "height": 9.5,
     "range": 40000,
+    "surface_range": 25000,
     "channels": 1
   },
   "sonar": {

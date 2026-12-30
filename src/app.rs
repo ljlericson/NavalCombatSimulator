@@ -398,8 +398,10 @@ impl State {
         let is_menu = self.home.open || self.menu.editing;
         self.sound.play_music(music_for(is_menu));
         let settings = &self.menu.graphics;
-        self.sound
-            .update(elapsed.as_secs_f32(), settings, &self.scene);
+        let elapsed = elapsed.as_secs_f32();
+        self.sound.update(elapsed, settings, &self.scene);
+        let noises = std::mem::take(&mut self.scene.battle.effects.noises);
+        self.sound.listen(elapsed, noises, &self.scene);
     }
 
     fn on_key(&mut self, code: KeyCode, pressed: bool, for_menu: bool) {
@@ -417,6 +419,11 @@ impl State {
             KeyCode::Space if pressed && !self.battle.is_planning() => {
                 self.scene.paused = !self.scene.paused;
             }
+            _ if pressed && !self.battle.is_planning() => {
+                if let Some(place) = NUMBERS.iter().position(|&key| key == code) {
+                    self.command.pick(place, &mut self.scene);
+                }
+            }
             _ => {}
         }
         if pressed && self.command.map.is_open {
@@ -433,6 +440,19 @@ fn music_for(is_menu: bool) -> MusicType {
         MusicType::Battle
     }
 }
+
+/// They select groups, in the order of the list.
+const NUMBERS: [KeyCode; 9] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+    KeyCode::Digit9,
+];
 
 pub struct App {
     level_path: Option<PathBuf>,
@@ -528,7 +548,9 @@ impl ApplicationHandler for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        if let Some(state) = &self.state
+        // The clipboard and the window need the connection to the desktop to clean up.
+        // It is gone once the event loop has ended, so they have to go now.
+        if let Some(state) = self.state.take()
             && let Err(error) = state.menu.graphics.save()
         {
             eprintln!("warning: could not save graphics settings: {error:#}");

@@ -91,6 +91,10 @@ pub struct ShipDef {
     /// How loud it is compared to a warship.
     #[serde(default = "one")]
     pub noise: f32,
+    /// Radar cross section in square metres, on average from all sides. Without it,
+    /// it is that of an ordinary ship of this weight.
+    #[serde(default)]
+    pub radar_cross_section: Option<f32>,
     /// Where a helicopter lands, in metres `[starboard, up, forward]` from the
     /// middle of the waterline. Only ships that can carry one have it.
     #[serde(default)]

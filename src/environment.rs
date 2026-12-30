@@ -3,6 +3,7 @@
 
 use glam::{Quat, Vec2, Vec3};
 
+use crate::combat::radar::Weather;
 use crate::data::Level;
 use crate::wind::{self, Wind};
 
@@ -193,6 +194,11 @@ impl Environment {
     pub fn visibility(&self) -> f32 {
         let dry = 1.0 - (1.0 - THROUGH_RAIN) * self.rain;
         self.haze_distance * dry * (1.0 - (1.0 - NIGHT_SIGHT) * self.darkness())
+    }
+
+    /// What the weather does to lookouts and radars.
+    pub fn sight(&self) -> Weather {
+        Weather::new(self.visibility(), self.water.wave_height, self.rain)
     }
 
     /// Metres at which things fade into the horizon when it rains or not.

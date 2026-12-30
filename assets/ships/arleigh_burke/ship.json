@@ -11,10 +11,12 @@
   "displacement": 8300,
   "class": "warship",
   "cost": 10,
+  "radar_cross_section": 12000,
   "radar": {
     "name": "AN/SPY-1D",
     "height": 16,
     "range": 300000,
+    "surface_range": 45000,
     "channels": 3
   },
   "sonar": {

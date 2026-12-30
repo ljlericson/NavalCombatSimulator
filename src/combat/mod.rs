@@ -9,6 +9,7 @@ pub mod fire_control;
 pub mod helicopters;
 pub mod planes;
 pub mod projectiles;
+pub mod radar;
 pub mod random;
 pub mod scenario;
 pub mod sensors;
@@ -25,6 +26,7 @@ use crate::combat::damage::SINKING_TIME;
 use crate::combat::decoys::Decoys;
 use crate::combat::fire_control::{FireControl, Plan, Purpose};
 use crate::combat::projectiles::{Impact, Projectiles};
+use crate::combat::radar::Weather;
 use crate::combat::random::Random;
 use crate::combat::scenario::{BattleDef, Scenario};
 use crate::combat::sensors::{Picture, Standing};
@@ -119,13 +121,12 @@ impl Battle {
         }
     }
 
-    /// `visibility` is in metres.
     pub fn update(
         &mut self,
         dt: f32,
         fleet: &mut Fleet,
         seabed: &Seabed,
-        visibility: f32,
+        weather: Weather,
     ) -> Vec<GameEvent> {
         self.effects.update(dt);
         let calls = self.traffic.update(
@@ -162,7 +163,7 @@ impl Battle {
                     fleet,
                     seabed,
                     &self.decoys,
-                    visibility,
+                    weather,
                     &mut self.random,
                 );
                 for id in news.found {
@@ -494,7 +495,7 @@ pub mod tests {
             let dt = 1.0 / 30.0;
             self.fleet.update(dt, &mut self.seabed, &CALM);
             self.battle
-                .update(dt, &mut self.fleet, &self.seabed, 20_000.0)
+                .update(dt, &mut self.fleet, &self.seabed, Weather::clear())
         }
 
         pub fn run(&mut self, seconds: f32) {

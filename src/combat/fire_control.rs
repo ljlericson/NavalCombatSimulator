@@ -14,6 +14,7 @@ use crate::combat::weapons::{MountKind, Munition, Role};
 use crate::data::{ShipClass, Side};
 use crate::effects::Effects;
 use crate::fleet::Fleet;
+use crate::noises::Kind;
 use crate::orders::RadarMode;
 use crate::ship::Ship;
 
@@ -829,6 +830,9 @@ impl FireControl {
                 if is_tube {
                     effects.splash(position.with_y(0.0), 10.0);
                 }
+            } else if side == Side::Ally {
+                // Only the crew hears it: it must not warn anybody.
+                effects.noise(Kind::TorpedoLaunch, position, 1.0);
             }
             projectiles.launch(
                 side,

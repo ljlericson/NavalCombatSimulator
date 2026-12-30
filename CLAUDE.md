@@ -25,6 +25,8 @@ cargo fmt                                            # default settings; keep th
 - **Never commit, publish or force-add anything in `assets/audio/`.** The music there is a
   copyrighted placeholder and the repository is public. Code and tests must work when the
   folder is empty or missing. Music made for the game will replace it later.
+- **The same goes for `assets/sounds/`,** until the licence of every file is known.
+  `licenses.txt` in that folder keeps the list.
 - Don't commit or push unless you are asked to.
 - **Never change the files in `assets/models/T055_destroyer/`**, and don't give that ship a
   `paint`. Its licence (CC BY-ND) allows sharing the model only as it is, with
@@ -56,8 +58,9 @@ The owner decided these. Check new features against them, and ask before you bre
 - All panels use `src/theme.rs`: its colours, `frame`, `brackets`, `title`, `choice`,
   `main_button`. Don't style widgets on the spot.
 - The middle of the screen belongs to the ships. In a battle, groups are top left, the map
-  bottom left, orders on the right, the clock and goals at the bottom with requests to fire
-  beside them, and warnings at the top. `Places` in `combat_ui.rs` works out the bottom row.
+  bottom left, the objectives with the news below them top right, the selected group with its
+  tabs bottom right, the clock bottom centre with requests to fire between it and the map,
+  and warnings at the top. `Places` in `combat_ui.rs` works out the bottom row.
 - The home screen exists to show off the montage behind it. Keep its bar slim.
 - Artwork must not look AI-generated: flat colours and one clear idea, without glow, chrome
   or gradients.
@@ -76,6 +79,13 @@ interface, act on what it returned, draw.
   `None < Live < Edited < Opened`.
 - `scene.rs` holds the world: `Fleet` (ships, groups, orders), `Battle`, `Environment`,
   camera. It knows nothing about windows or drawing.
+- `combat/radar.rs` has everything about radar cross sections: how far away a ship is found,
+  how brightly seekers see it and how well chaff covers it. Change the numbers there or in
+  `ship.json`, not in the sensors.
+- `noises.rs` plays the sounds of the world. `Effects::noise` notes what made a short one, and
+  a `Trail` remembers where things that go on making noise were, because sound arrives late;
+  delay, Doppler effect and sonic booms all come from that. `Noises::is_known` keeps the fog
+  of war: use it for every new sound. `sound.rs` has the alarms and the sound device.
 - `environment.rs` works out sun, moon, wind (`wind.rs`), clouds, rain and lightning from the
   level's `Weather` and the time. Sensors use its `visibility()` too.
 - `combat/` is the simulation: `Battle::update` runs sensors, fire control, projectiles,
@@ -162,6 +172,9 @@ y is up, with the sea at 0. A `Vec2` on the map is `(x, z)`. Heading 0 is north,
 - **Land:** `import-terrain`, see the README. Look at the result from the sea: the source
   data has mistakes. `fiordland` was corrected by hand, so don't import it again
   (`assets/terrain/ATTRIBUTION.md` says what was wrong).
+- **A sound:** a file in `assets/sounds/` with one of the names in `Kind` (`noises.rs`). The
+  folder is ignored by git, see above. Write down where the file is from in its
+  `licenses.txt`. Code and tests must work when files are missing.
 - **A weapon:** `assets/weapons.json` describes munitions and the mounts that fire them. Each
   `ship.json` lists which mounts the ship has and what is in them.
 - **A game mode:** a combination of goals, see `Mode::battle` in `combat/scenario.rs`.

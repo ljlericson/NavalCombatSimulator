@@ -10,8 +10,9 @@ use glam::{Vec2, Vec4};
 
 use crate::combat::helicopters::{self, Activity, Helicopter, State};
 use crate::combat::planes::{self, Plane};
+use crate::combat::radar;
 use crate::combat::weapons::Role;
-use crate::combat_ui::{contact_color, describe_contact, draw_marks, room_for_messages};
+use crate::combat_ui::{below_goals, contact_color, describe_contact, draw_marks};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
 use crate::dev_menu::{Change, VISIT_DISTANCE, WARNING, rounded};
 use crate::events::GameEvent;
@@ -28,6 +29,11 @@ use crate::world_ui::{ENEMY_COLOR, Label, ROUTE_COLOR, SELECTED_COLOR, Viewport,
 pub const PANEL_WIDTH: f32 = 292.0;
 /// Seconds for which a message stays on the screen.
 const MESSAGE_TIME: f64 = 8.0;
+/// How tall the panel on the right is while it has tabs, so that they stay in place.
+const PANEL_HEIGHT: f32 = 300.0;
+/// Room for the news above that panel, and how many lines of it there can be.
+const NEWS_HEIGHT: f32 = 130.0;
+const NEWS: usize = 5;
 /// More of them would push the rest of the panel out of sight.
 const FEW_CONTACTS: usize = 5;
 
@@ -40,6 +46,7 @@ pub struct Command {
     selected: Selected,
     /// The number of the enemy contact that the player is looking at.
     contact: Option<u32>,
+    tab: Tab,
     /// List every contact, not only the first few.
     all_contacts: bool,
     /// The next click on the map is a destination.
@@ -87,6 +94,15 @@ enum Choosing {
     Plane,
 }
 
+/// The parts of the panel about a group.
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Orders,
+    Contacts,
+    Defence,
+    Ships,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Timing {
     Now,
@@ -102,6 +118,7 @@ impl Command {
             map: MapView::new(),
             selected: Selected::Nothing,
             contact: None,
+            tab: Tab::Orders,
             all_contacts: false,
             choosing: None,
             timing: Timing::Now,
@@ -124,6 +141,21 @@ impl Command {
 
     pub fn select_plane(&mut self) {
         self.select(Selected::Plane);
+    }
+
+    /// Select what is in this place in the list of groups. If it is selected already,
+    /// look at it.
+    pub fn pick(&mut self, place: usize, scene: &mut Scene) {
+        let groups = fleet_ui::listed(scene);
+        let plane = scene.fleet.plane_of(Side::Ally);
+        let has_plane = plane.is_some_and(Plane::is_called);
+        match groups.get(place) {
+            Some(&group) if self.selected_group() == Some(group) => self.look_at(group, scene),
+            Some(&group) => self.select_group(group),
+            None if place > groups.len() || !has_plane => {}
+            None if self.is_plane_selected() => self.look_at_plane(scene),
+            None => self.select_plane(),
+        }
     }
 
     pub fn is_plane_selected(&self) -> bool {
@@ -178,6 +210,7 @@ impl Command {
             }
         }
         self.contact = Some(contact);
+        self.tab = Tab::Contacts;
     }
 
     pub fn tell(&mut self, text: String) {
@@ -581,9 +614,13 @@ impl Command {
             Selected::Plane => "Patrol plane",
         };
         let mut open = true;
-        let height = (context.content_rect().height() - 84.0).max(100.0);
+        // The goals and the news are above it.
+        let screen = context.content_rect();
+        let top = below_goals(context) + NEWS_HEIGHT;
+        let height = (screen.bottom() - 12.0 - top - 60.0).max(150.0);
+        let has_tabs = matches!(self.selected, Selected::Group(_)) && scene.fleet.has_enemies();
         let panel = egui::Area::new(egui::Id::unique("command"))
-            .anchor(Align2::RIGHT_TOP, [-12.0, 12.0])
+            .anchor(Align2::RIGHT_BOTTOM, [-12.0, -12.0])
             .show(context, |ui| {
                 theme::frame().show(ui, |ui| {
                     ui.set_width(PANEL_WIDTH);
@@ -604,8 +641,20 @@ impl Command {
                             }
                         });
                     });
-                    // Only as tall as needed, but never taller than the window.
-                    let scroll = egui::ScrollArea::vertical().max_height(height);
+                    if let Selected::Group(group) = self.selected {
+                        self.group_title(ui, group, level, scene);
+                    }
+                    let mut scroll = egui::ScrollArea::vertical();
+                    if has_tabs {
+                        self.tabs(ui, scene);
+                        // Otherwise the tabs would jump up and down.
+                        let height = height.min(PANEL_HEIGHT);
+                        scroll = scroll.max_height(height).min_scrolled_height(height);
+                        scroll = scroll.auto_shrink([false, false]);
+                    } else {
+                        // Only as tall as needed.
+                        scroll = scroll.max_height(height);
+                    }
                     scroll.show(ui, |ui| match self.selected.clone() {
                         Selected::Nothing => {}
                         Selected::Ships(ships) => {
@@ -742,14 +791,8 @@ impl Command {
         ui.weak("Shift-click selects more ships.");
     }
 
-    fn group_panel(
-        &mut self,
-        ui: &mut Ui,
-        index: usize,
-        level: &mut Level,
-        catalog: &Catalog,
-        scene: &mut Scene,
-    ) {
+    /// The name of the group and how large it is, above its tabs.
+    fn group_title(&mut self, ui: &mut Ui, index: usize, level: &mut Level, scene: &Scene) {
         let mut name = level.groups[index].name.clone();
         let field = egui::TextEdit::singleline(&mut name)
             .font(egui::TextStyle::Heading)
@@ -758,46 +801,86 @@ impl Command {
             level.rename_group(index, name);
         }
         // Missing for one frame after it was made.
+        if let Some(group) = scene.fleet.groups.get(index) {
+            let ships = group.members.len();
+            let what = if ships == 1 { "ship" } else { "ships" };
+            let knots = group.knots;
+            ui.weak(format!("{ships} {what}, up to {knots:.0} knots"));
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, scene: &Scene) {
+        let picture = scene.battle.picture(Side::Ally);
+        let contacts = match picture.contacts.len() {
+            0 => "Targets".into(),
+            count => format!("Targets {count}"),
+        };
+        let tabs = [
+            (Tab::Orders, "Orders", "Where to go, and what to send out"),
+            (
+                Tab::Contacts,
+                contacts.as_str(),
+                "What has been found, and whom to attack",
+            ),
+            (Tab::Defence, "Sensors", "Radar, sonar and defence"),
+            (Tab::Ships, "Ships", "Damage and weapons"),
+        ];
+        if let Some(tab) = theme::choice(ui, "", Some(self.tab), &tabs) {
+            self.tab = tab;
+        }
+    }
+
+    fn group_panel(
+        &mut self,
+        ui: &mut Ui,
+        index: usize,
+        level: &mut Level,
+        catalog: &Catalog,
+        scene: &mut Scene,
+    ) {
+        // Without an enemy there is little to show, and everything fits.
+        let is_battle = scene.fleet.has_enemies();
+        let shown = |tab: Tab, open: Tab| !is_battle || tab == open;
+        let open = self.tab;
+        // Missing for one frame after it was made.
         if index < scene.fleet.groups.len() {
-            self.current_orders(ui, index, scene);
-            theme::section(ui, "Orders");
-            self.new_order(ui, index, level, scene);
-            if scene.fleet.has_helicopter(index) {
-                theme::section(ui, "Helicopters");
-                self.helicopters(ui, index, level, scene);
-            }
-            let plane = scene.fleet.plane_of(Side::Ally);
-            let is_ours = level.groups[index].side == Side::Ally;
-            if let Some(plane) = plane.filter(|plane| is_ours && !plane.is_called()) {
-                theme::section(ui, "Patrol plane");
-                self.reserve(ui, plane);
+            if shown(Tab::Orders, open) {
+                self.current_orders(ui, index, scene);
+                self.new_order(ui, index, level, scene);
+                if scene.fleet.has_helicopter(index) {
+                    theme::section(ui, "Helicopters");
+                    self.helicopters(ui, index, level, scene);
+                }
+                let plane = scene.fleet.plane_of(Side::Ally);
+                let is_ours = level.groups[index].side == Side::Ally;
+                if let Some(plane) = plane.filter(|plane| is_ours && !plane.is_called()) {
+                    theme::section(ui, "Patrol plane");
+                    self.reserve(ui, plane);
+                }
             }
             let mut order = None;
-            if scene.fleet.has_enemies() {
-                theme::section(ui, "Contacts");
+            if is_battle && open == Tab::Contacts {
                 let center = scene.fleet.center(index).unwrap_or_default();
                 order = self.targets(ui, center, scene.fleet.groups[index].attack, scene);
             }
-            order = order.or(stance(ui, index, scene));
+            if shown(Tab::Defence, open) {
+                order = order.or(stance(ui, index, scene));
+                signature(ui, index, scene);
+            }
             if let Some(order) = order {
                 scene.fleet.give(index, order, When::Now);
             }
-            if scene.fleet.has_enemies() {
-                theme::section(ui, "Ships");
+            if is_battle && open == Tab::Ships {
                 ships_and_weapons(ui, index, level, catalog, scene);
             }
         }
-        self.group_settings(ui, index, level, catalog, scene);
+        if shown(Tab::Ships, open) {
+            self.group_settings(ui, index, level, catalog, scene);
+        }
     }
 
     fn current_orders(&mut self, ui: &mut Ui, index: usize, scene: &mut Scene) {
         let group = &scene.fleet.groups[index];
-        let ships = group.members.len();
-        ui.weak(format!(
-            "{ships} {}, up to {:.0} knots",
-            if ships == 1 { "ship" } else { "ships" },
-            group.knots
-        ));
         let orders = group.orders();
         let orders: Vec<_> = orders
             .map(|order| order_text(order, index, &scene.fleet))
@@ -857,6 +940,9 @@ impl Command {
             let row = row.on_hover_ui(|ui| {
                 ui.label(describe_contact(contact, center));
                 ui.label(format!("Position known to within {:.0} m", contact.error));
+                if let Some(echo) = contact.echo {
+                    ui.label(format!("Radar cross section {}", square_metres(echo)));
+                }
                 if contact.velocity != Vec2::ZERO {
                     let knots = contact.velocity.length() / KNOT;
                     ui.label(format!("Moving at {knots:.0} knots"));
@@ -1267,21 +1353,35 @@ impl Command {
         if self.messages.is_empty() {
             return;
         }
-        // Above the time and the goals, and not on top of a request to fire.
-        let free = room_for_messages(context);
+        // Below the goals, and above the panel for orders.
+        let top = below_goals(context);
         egui::Area::new(egui::Id::unique("messages"))
-            .fixed_pos(free.center_bottom())
-            .pivot(Align2::CENTER_BOTTOM)
-            .constrain_to(free)
+            .anchor(
+                Align2::RIGHT_TOP,
+                [-12.0, top - context.content_rect().top()],
+            )
             .interactable(false)
             .show(context, |ui| {
                 theme::frame().show(ui, |ui| {
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    for message in self.messages.iter().rev().take(6).rev() {
-                        ui.label(match message.count {
+                    ui.set_width(PANEL_WIDTH);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let mut room = NEWS_HEIGHT - 28.0;
+                    let mut lines = Vec::new();
+                    for message in self.messages.iter().rev().take(NEWS) {
+                        let text = match message.count {
                             1 => message.text.clone(),
                             count => format!("{} (×{count})", message.text),
-                        });
+                        };
+                        let font = egui::FontId::proportional(13.0);
+                        let line = ui.painter().layout(text, font, theme::TEXT, PANEL_WIDTH);
+                        room -= line.size().y + 3.0;
+                        if room < 0.0 && !lines.is_empty() {
+                            break;
+                        }
+                        lines.push(line);
+                    }
+                    for line in lines.into_iter().rev() {
+                        ui.label(line);
                     }
                 });
             });
@@ -1466,7 +1566,9 @@ fn stance(ui: &mut Ui, index: usize, scene: &Scene) -> Option<Order> {
     let has_enemies = scene.fleet.has_enemies();
     let has_radar = members().any(|ship| ship.equipment.radar.is_some());
     let mut order = None;
-    theme::section(ui, "Sensors and defence");
+    if !has_enemies {
+        theme::section(ui, "Sensors");
+    }
     if has_enemies {
         let choices = [
             (
@@ -1506,6 +1608,38 @@ fn stance(ui: &mut Ui, index: usize, scene: &Scene) -> Option<Order> {
         order = order.or(chaff(ui, group, &scene.fleet.ships));
     }
     order
+}
+
+/// How well the enemy can find the group with radar.
+fn signature(ui: &mut Ui, index: usize, scene: &Scene) {
+    let members = &scene.fleet.groups[index].members;
+    let ships = members.iter().map(|&ship| &scene.fleet.ships[ship]);
+    let hulls = ships.filter(|ship| !ship.is_submerged());
+    let hulls = hulls.map(|ship| &ship.hull);
+    let Some(hull) = hulls.max_by(|a, b| a.echo.total_cmp(&b.echo)) else {
+        return;
+    };
+    theme::section(ui, "Seen by radar");
+    let distance = radar::found_from(hull, scene.environment.sight()) / 1000.0;
+    ui.label(format!("A warship finds you from {distance:.0} km"));
+    let name = &hull.model;
+    let echo = square_metres(hull.echo);
+    ui.add(egui::Label::new(RichText::new(format!("{name}: {echo}")).weak()).wrap())
+        .on_hover_text(
+            "Radar cross section of the ship that shows up the most. Sloped sides make it small. \
+             It is several times larger from the side than from ahead, so turn your bow towards \
+             the enemy to stay hidden for longer. Rough seas and rain hide ships too.",
+        );
+}
+
+/// "1,200 m²", with no more digits than anybody could know.
+pub fn square_metres(area: f32) -> String {
+    let step = 10.0_f32.powf(area.max(10.0).log10().floor() - 1.0);
+    let digits = ((area / step).round() * step).round() as u32;
+    match (digits / 1000, digits % 1000) {
+        (0, rest) => format!("{rest} m²"),
+        (thousands, rest) => format!("{thousands},{rest:03} m²"),
+    }
 }
 
 /// How deep the group is and how it listens.

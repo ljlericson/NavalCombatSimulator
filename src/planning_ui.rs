@@ -5,13 +5,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, ComboBox, DragValue, RichText, Ui};
 
+use crate::combat::radar::{self, Weather};
 use crate::combat::scenario::{BattleDef, Goal, GoalDef, Intel, TaskForceDef};
+use crate::command::square_metres;
 use crate::data::{
     AirSupportDef, Catalog, Conditions, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, Side,
     limits,
 };
 use crate::dev_menu::{WARNING, choose_helicopter, choose_support, sea_name};
 use crate::navigation::Seabed;
+use crate::ship::Hull;
 use crate::taskforce::{self, Pick, Picks, Report};
 use crate::theme;
 use crate::wind;
@@ -400,10 +403,8 @@ impl Planning {
                 }
                 let text = format!("+ {} ({})", ship.name, ship.cost);
                 let affordable = room && ship.cost <= left;
-                if ui
-                    .add_enabled(affordable, egui::Button::new(text))
-                    .clicked()
-                {
+                let add = ui.add_enabled(affordable, egui::Button::new(text));
+                if add.on_hover_ui(|ui| describe_ship(ui, ship)).clicked() {
                     picks.push(Pick {
                         ship: id.clone(),
                         loadout: None,
@@ -505,6 +506,21 @@ fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
              proposes targets, and still asks before it attacks.",
         );
     });
+}
+
+/// What helps to choose between ships.
+fn describe_ship(ui: &mut Ui, ship: &ShipDef) {
+    let hull = Hull::new(ship);
+    let calm = Weather::new(0.0, 0.0, 0.0);
+    let distance = radar::found_from(&hull, calm) / 1000.0;
+    ui.label(format!(
+        "{:.0} knots, {:.0} tonnes",
+        ship.max_speed, ship.displacement
+    ));
+    if ship.dive.is_none() {
+        ui.label(format!("Radar cross section {}", square_metres(hull.echo)));
+        ui.label(format!("Other warships find it from {distance:.0} km"));
+    }
 }
 
 /// Which weapons the ship takes, with what that means for its missiles.

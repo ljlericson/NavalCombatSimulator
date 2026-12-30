@@ -1,4 +1,5 @@
-//! Alarms and the way to the sound device, which also plays the music. Alarms
+//! Alarms and the way to the sound device, which also plays the music
+//! and the noises of the world. Alarms
 //! are plain tones that are worked out at the start, so there are no files for
 //! them. Without a sound device the game stays silent.
 
@@ -14,6 +15,7 @@ use crate::combat::fire_control::Answer;
 use crate::data::Side;
 use crate::events::GameEvent;
 use crate::music::{self, Intensity, Music, MusicType};
+use crate::noises::{self, Noise, Noises};
 use crate::scene::Scene;
 use crate::settings::Graphics;
 
@@ -44,16 +46,17 @@ enum Cue {
 
 enum Message {
     Play(Cue),
-    /// Of the alarms and the music, 0 to 1.
-    Volumes([f32; 2]),
+    /// Of the alarms, the music and the world, 0 to 1.
+    Volumes([f32; 3]),
 }
 
 pub struct Sound {
     /// Plays for as long as it exists.
     device: Option<(Device<f32>, Sender<Message>, Music)>,
+    noises: Option<Noises>,
     /// The class of music that plays.
     class: MusicType,
-    volumes: [f32; 2],
+    volumes: [f32; 3],
     intensity: Intensity,
     /// Seconds since something called for music this lively.
     calm: f32,
@@ -63,13 +66,15 @@ pub struct Sound {
 
 impl Sound {
     pub fn new(mt: MusicType) -> Self {
-        let device = open_device(mt)
+        let (device, noises) = open_device(mt)
             .inspect_err(|e| eprintln!("warning: there will be no sound: {e}"))
-            .ok();
+            .ok()
+            .unzip();
         Self {
             device,
+            noises,
             class: mt,
-            volumes: [0.0; 2],
+            volumes: [0.0; 3],
             intensity: Intensity::Low,
             calm: 0.0,
             until_reminder: 0.0,
@@ -89,7 +94,12 @@ impl Sound {
                 true => Cue::UrgentRequest,
                 false => Cue::Request,
             }),
-            GameEvent::SceneLoaded => self.intensity = Intensity::Low,
+            GameEvent::SceneLoaded => {
+                self.intensity = Intensity::Low;
+                if let Some(noises) = &mut self.noises {
+                    noises.forget();
+                }
+            }
             _ => {}
         }
     }
@@ -97,7 +107,7 @@ impl Sound {
     /// `elapsed` is in real seconds. Keeps on beeping while the ships wait to be
     /// told what to do about incoming missiles.
     pub fn update(&mut self, elapsed: f32, settings: &Graphics, scene: &Scene) {
-        let volumes = [settings.volume, settings.music];
+        let volumes = [settings.volume, settings.music, settings.effects];
         if volumes != self.volumes {
             self.volumes = volumes;
             self.send(Message::Volumes(volumes));
@@ -120,6 +130,15 @@ impl Sound {
         if undecided && !scene.paused && self.until_reminder <= 0.0 {
             self.play(Cue::Reminder);
             self.until_reminder = REMINDER;
+        }
+    }
+
+    /// What made a noise in the world since the last call, which may be any time
+    /// ago. In the menus nobody hears it.
+    pub fn listen(&mut self, elapsed: f32, noises: Vec<Noise>, scene: &Scene) {
+        if let Some(world) = &mut self.noises {
+            let scene = Some(scene).filter(|_| self.class == MusicType::Battle);
+            world.update(elapsed, noises, scene);
         }
     }
 
@@ -159,34 +178,42 @@ impl Sound {
     }
 }
 
-fn open_device(mt: MusicType) -> MaResult<(Device<f32>, Sender<Message>, Music)> {
+type Output = (Device<f32>, Sender<Message>, Music);
+
+fn open_device(mt: MusicType) -> MaResult<(Output, Noises)> {
     let (sender, messages) = channel();
     let (music, stream) = Music::start(mt);
-    let mut mixer = Mixer::new(messages, Some(stream));
+    let (noises, world) = Noises::start();
+    let mut mixer = Mixer::new(messages, Some(stream), Some(world));
     let mut device = DeviceBuilder::playback()
         .f32()
         .playback_channels(2)
         .sample_rate(SampleRate::Sr48000)
         .with_callback(move |_, out| mixer.fill(out))?;
     device.device_start()?;
-    Ok((device, sender, music))
+    Ok(((device, sender, music), noises))
 }
 
 /// Runs on the thread of the sound device, which must never have to wait.
 struct Mixer {
     messages: Receiver<Message>,
     music: Option<music::Stream>,
+    world: Option<noises::Stream>,
     /// Every cue, ready to be played.
     cues: Vec<(Cue, Vec<f32>)>,
     /// What is playing: an index into `cues`, and how much of it is over.
     playing: Vec<(usize, usize)>,
-    volumes: [f32; 2],
+    volumes: [f32; 3],
     /// How loud the music may be next to an alarm.
     room: f32,
 }
 
 impl Mixer {
-    fn new(messages: Receiver<Message>, music: Option<music::Stream>) -> Self {
+    fn new(
+        messages: Receiver<Message>,
+        music: Option<music::Stream>,
+        world: Option<noises::Stream>,
+    ) -> Self {
         let cues = [
             Cue::Missiles,
             Cue::Torpedoes,
@@ -197,9 +224,10 @@ impl Mixer {
         Self {
             messages,
             music,
+            world,
             cues: cues.map(|cue| (cue, cue.samples())).into(),
             playing: Vec::with_capacity(8),
-            volumes: [0.0; 2],
+            volumes: [0.0; 3],
             room: 1.0,
         }
     }
@@ -220,7 +248,10 @@ impl Mixer {
                 }
             }
         }
-        let [volume, music_volume] = self.volumes;
+        if let Some(world) = &mut self.world {
+            world.catch_up();
+        }
+        let [volume, music_volume, world_volume] = self.volumes;
         for frame in out.chunks_exact_mut(2) {
             let mut sum = 0.0;
             let mut is_quiet = true;
@@ -235,9 +266,11 @@ impl Mixer {
             let step = (1.0 - DUCKED) / (DUCKING * RATE);
             self.room += (room - self.room).clamp(-step, step);
             let music = self.music.as_mut().map_or([0.0; 2], music::Stream::next);
-            for (sample, music) in frame.iter_mut().zip(music) {
+            let world = self.world.as_mut();
+            let world = world.map_or([0.0; 2], noises::Stream::next);
+            for ((sample, music), world) in frame.iter_mut().zip(music).zip(world) {
                 // Bends loud peaks instead of cutting them off.
-                *sample = (sum + music * music_volume * self.room).tanh();
+                *sample = (sum + world * world_volume + music * music_volume * self.room).tanh();
             }
         }
         let cues = &self.cues;
@@ -326,12 +359,12 @@ mod tests {
     #[test]
     fn cues_play_once_and_stay_within_bounds() {
         let (sender, messages) = channel();
-        let mut mixer = Mixer::new(messages, None);
+        let mut mixer = Mixer::new(messages, None, None);
         let mut out = vec![1.0; 400_000];
         mixer.fill(&mut out);
         assert!(out.iter().all(|sample| *sample == 0.0), "silent at first");
 
-        sender.send(Message::Volumes([1.0; 2])).unwrap();
+        sender.send(Message::Volumes([1.0; 3])).unwrap();
         sender.send(Message::Play(Cue::Missiles)).unwrap();
         sender.send(Message::Play(Cue::Request)).unwrap();
         mixer.fill(&mut out);

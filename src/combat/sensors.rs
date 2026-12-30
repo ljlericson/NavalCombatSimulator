@@ -6,6 +6,7 @@ use glam::{Vec2, Vec3};
 
 use crate::combat::decoys::Decoys;
 use crate::combat::projectiles::Projectile;
+use crate::combat::radar::{self, Weather};
 use crate::combat::random::Random;
 use crate::combat::sonar::{self, Heard};
 use crate::combat::weapons::Role;
@@ -132,6 +133,8 @@ pub struct Contact {
     /// How far ships of this type can shoot at aircraft, which every navy knows.
     /// `None` while the type is unknown.
     pub reach: Option<f32>,
+    /// How large it was on radar the last time, in square metres.
+    pub echo: Option<f32>,
     pub standing: Standing,
     /// Seconds that somebody has been looking at it from close by.
     inspected: f32,
@@ -165,6 +168,8 @@ struct Observation {
     close: bool,
     /// Sonar hears it, whatever else does.
     heard: bool,
+    /// Cross section, if it is on radar.
+    echo: Option<f32>,
 }
 
 impl Picture {
@@ -185,7 +190,7 @@ impl Picture {
         fleet: &Fleet,
         seabed: &Seabed,
         decoys: &Decoys,
-        visibility: f32,
+        weather: Weather,
         random: &mut Random,
     ) -> News {
         let mut news = News::default();
@@ -201,7 +206,7 @@ impl Picture {
             }
             let known = self.contacts.iter().find(|c| c.ship == index);
             let tracked = known.map_or(0.0, |contact| contact.tracked);
-            let seen = observe(side, index, fleet, seabed, decoys, visibility, tracked);
+            let seen = observe(side, index, fleet, seabed, decoys, weather, tracked);
             let Some(seen) = seen else {
                 continue;
             };
@@ -222,6 +227,7 @@ impl Picture {
                         class: None,
                         model: None,
                         reach: None,
+                        echo: None,
                         standing: Standing::Unknown,
                         inspected: 0.0,
                         tracked: 0.0,
@@ -230,6 +236,7 @@ impl Picture {
                     self.contacts.last_mut().expect("just added")
                 }
             };
+            contact.echo = seen.echo.or(contact.echo);
             if seen.heard {
                 contact.tracked += dt * 1.5;
             }
@@ -323,7 +330,7 @@ fn observe(
     fleet: &Fleet,
     seabed: &Seabed,
     decoys: &Decoys,
-    visibility: f32,
+    weather: Weather,
     tracked: f32,
 ) -> Option<Observation> {
     let ship = &fleet.ships[target];
@@ -342,10 +349,12 @@ fn observe(
             error: 10.0,
             detail: Detail::Class,
             close: false,
+            echo: None,
         });
     }
     let mut close = false;
     let mut audible = false;
+    let mut echo = None;
     let mut best: Option<Observation> = None;
     // Directions and distances from which its radar is heard.
     let mut heard: Vec<Vec2> = Vec::new();
@@ -380,7 +389,9 @@ fn observe(
         if distance > horizon * LISTENING || !is_clear(seabed, mast, top) {
             continue;
         }
-        let range = observer.equipment.radar.as_ref().map_or(0.0, |r| r.range);
+        let radar = observer.equipment.radar.as_ref();
+        let range = radar.map_or(0.0, |radar| radar.surface_range);
+        let range = radar::reach(range, ship, observer.position, weather);
         if fleet.radar_on(index)
             && distance < horizon.min(range).min(radar_limit)
             && !decoys.blocks(observer.position, ship.position)
@@ -390,8 +401,9 @@ fn observe(
                 25.0 + distance * 0.002,
                 class_if(distance < RECOGNISED),
             );
+            echo = Some(radar::echo(ship, observer.position));
         }
-        if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
+        if distance < horizon.min(weather.visibility * LOOKOUT).min(sight_limit) {
             offer(Source::Visual, 50.0 + distance * 0.015, Detail::Type);
             close |= distance < INSPECTION_RANGE;
         }
@@ -440,16 +452,18 @@ fn observe(
             continue;
         }
         let radar = airframe.radar.as_ref();
-        let range = radar.map_or(0.0, |radar| radar.range);
+        let better = radar::reach(1.0, ship, flat, weather);
+        let range = radar.map_or(0.0, |radar| radar.range) * better;
         if distance < horizon.min(range).min(radar_limit) && !decoys.blocks(flat, ship.position) {
             let error = 40.0 + distance * 0.003;
-            let detail = match radar.is_some_and(|radar| distance < radar.pictures) {
+            let detail = match radar.is_some_and(|radar| distance < radar.pictures * better) {
                 true => Detail::Type,
                 false => class_if(distance < RECOGNISED),
             };
             improve(&mut best, Source::Radar, error, distance, detail);
+            echo = Some(radar::echo(ship, flat));
         }
-        if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
+        if distance < horizon.min(weather.visibility * LOOKOUT).min(sight_limit) {
             let error = 50.0 + distance * 0.015;
             improve(&mut best, Source::Visual, error, distance, Detail::Type);
             close |= distance < INSPECTION_RANGE;
@@ -478,12 +492,14 @@ fn observe(
             distance: nearest,
             heard: false,
             close: false,
+            echo: None,
         });
     }
     let heard = audible;
     best.map(|best| Observation {
         close,
         heard,
+        echo,
         ..best
     })
 }
@@ -506,6 +522,7 @@ fn improve(
             detail,
             close: false,
             heard: false,
+            echo: None,
         });
     } else if let Some(best) = best {
         best.detail = detail;
@@ -587,14 +604,15 @@ pub fn horizon(from: f32, to: f32) -> f32 {
     (2.0 * EARTH * from.max(0.0)).sqrt() + (2.0 * EARTH * to.max(0.0)).sqrt()
 }
 
-/// How far a ship's radar sees other ships, and how far away they can hear it.
-pub fn radar_reach(ship: &Ship) -> (f32, f32) {
+/// How far a ship's radar sees usual ships, and how far away they can hear it.
+pub fn radar_reach(ship: &Ship, weather: Weather) -> (f32, f32) {
     let Some(radar) = &ship.equipment.radar else {
         return (0.0, 0.0);
     };
     // Against a ship of about its own size.
     let horizon = horizon(radar.height, 20.0);
-    (horizon.min(radar.range), horizon * LISTENING)
+    let range = radar.surface_range * weather.radar;
+    (horizon.min(range), horizon * LISTENING)
 }
 
 /// Is there no land in between? The third number is the height.
@@ -622,7 +640,15 @@ mod tests {
         let mut picture = Picture::default();
         let decoys = Decoys::default();
         let mut random = Random::new(3);
-        picture.update(side, 1.0, fleet, seabed, &decoys, 20_000.0, &mut random);
+        picture.update(
+            side,
+            1.0,
+            fleet,
+            seabed,
+            &decoys,
+            Weather::clear(),
+            &mut random,
+        );
         picture
     }
 
@@ -666,7 +692,7 @@ mod tests {
                 &fleet,
                 &seabed,
                 &clear,
-                20_000.0,
+                Weather::clear(),
                 &mut random,
             );
         }
@@ -686,7 +712,15 @@ mod tests {
         let mut later = |seconds: usize| {
             for _ in 0..seconds {
                 let clear = Decoys::default();
-                picture.update(Side::Ally, 1.0, &fleet, &sea, &clear, 20_000.0, &mut random);
+                picture.update(
+                    Side::Ally,
+                    1.0,
+                    &fleet,
+                    &sea,
+                    &clear,
+                    Weather::clear(),
+                    &mut random,
+                );
             }
             picture.contacts.first().map(|contact| contact.error)
         };

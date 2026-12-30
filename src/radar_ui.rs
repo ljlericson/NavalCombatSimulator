@@ -29,7 +29,7 @@ use crate::world_ui::{
 /// Width and height of the small one, in points.
 const SIZE: f32 = 300.0;
 /// The time and the goals cover this much of the bottom of the large map, in points.
-const STATUS_ROOM: f32 = 150.0;
+const STATUS_ROOM: f32 = 80.0;
 /// Metres from the middle to the edge.
 const NEAREST: f32 = 1_500.0;
 const FURTHEST: f32 = 120_000.0;
@@ -516,7 +516,7 @@ impl RadarScope {
                 }
             }
             if self.layers.radar && scene.fleet.radar_on(index) {
-                let (seen, heard) = sensors::radar_reach(ship);
+                let (seen, heard) = sensors::radar_reach(ship, scene.environment.sight());
                 let stroke = |color: Color32| Stroke::new(1.2, color.gamma_multiply(0.55));
                 painter.circle_stroke(at, seen / map.scale, stroke(OWN_COLOR));
                 painter.circle_stroke(at, heard / map.scale, stroke(ENEMY_COLOR));
@@ -664,8 +664,9 @@ impl RadarScope {
             {
                 let way = place - from;
                 let text = format!("{:.1} km, {:03.0}°", way.length() / 1000.0, bearing(way));
-                let at = map.rect.right_bottom() - Size::new(16.0, 12.0);
-                painter.text(at, Align2::RIGHT_BOTTOM, text, theme::display(13.0), WORDS);
+                // Above the clock.
+                let at = map.rect.center_bottom() - Size::new(0.0, STATUS_ROOM - 16.0);
+                painter.text(at, Align2::CENTER_BOTTOM, text, theme::display(13.0), WORDS);
             }
         }
 

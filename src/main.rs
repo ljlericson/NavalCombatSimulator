@@ -27,6 +27,7 @@ mod model;
 mod montage;
 mod music;
 mod navigation;
+mod noises;
 mod orders;
 mod outline;
 mod planning_ui;

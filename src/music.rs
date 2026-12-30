@@ -28,7 +28,7 @@ use crate::scene::Scene;
 /// Samples per second, in each of two channels that take turns.
 pub const RATE: u32 = 48_000;
 const AUDIO_DIR: &str = "assets/audio";
-const EXTENSIONS: [&str; 2] = ["mp3", "wav"];
+pub const EXTENSIONS: [&str; 2] = ["mp3", "wav"];
 /// Samples in one piece: 43 milliseconds.
 const PIECE: usize = 4096;
 /// Pieces that are worked out ahead. Has to last while a part starts again.
@@ -356,7 +356,7 @@ impl Player {
 }
 
 /// Two recordings that are faded like this are together as loud as each alone.
-fn equal_power(share: f32) -> f32 {
+pub fn equal_power(share: f32) -> f32 {
     (share * std::f32::consts::FRAC_PI_2).sin()
 }
 

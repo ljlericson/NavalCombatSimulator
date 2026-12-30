@@ -11,6 +11,7 @@ use glam::Vec2;
 
 use crate::combat::fire_control::{Alert, Answer, Carrier, Plan, Purpose, Request};
 use crate::combat::projectiles::Projectile;
+use crate::combat::radar;
 use crate::combat::scenario::{Goal, Scenario};
 use crate::combat::sensors::{Contact, INSPECTION_RANGE, Source, Standing};
 use crate::combat::weapons::Role;
@@ -28,12 +29,15 @@ use crate::world_ui::{
 };
 
 const REQUEST_WIDTH: f32 = 380.0;
-/// With the frame around it. The time and the goals are just as wide.
+/// With the frame around it. The time is just as wide.
 const BLOCK: f32 = REQUEST_WIDTH + 20.0;
 /// Between the panels and the edge of the window, and between two panels.
 const MARGIN: f32 = 12.0;
 const STATUS: &str = "battle status";
+const GOALS: &str = "goals";
 const REQUESTS: &str = "requests";
+/// For the switch that stops the clock in an attack.
+const AUTO_PAUSE: f32 = 100.0;
 const SPEEDS: [f32; 4] = [1.0, 5.0, 10.0, 20.0];
 
 pub struct BattleUi {
@@ -160,6 +164,7 @@ impl BattleUi {
         } else {
             let places = Places::new(context.content_rect(), radar_ui::right(scene));
             let status = status_bar(context, places.status, scene);
+            show_goals(context, &scene.battle.scenario);
             let top = show_warning(context, MARGIN, scene);
             let corner = places
                 .requests
@@ -288,6 +293,10 @@ impl BattleUi {
         }
         let before = choice.clone();
         for (i, plan) in request.options.iter().enumerate() {
+            let is_known = |known: &Plan| same(known, plan) && known.count == plan.count;
+            if request.options[..i].iter().any(is_known) {
+                continue; // it is what they recommend
+            }
             let chosen = same(plan, &choice) && plan.count == choice.count;
             let mut option = egui::Button::selectable(chosen, describe_plan(plan, threats))
                 .frame_when_inactive(true)
@@ -423,7 +432,7 @@ impl BattleUi {
 /// The lower left corners of what is at the bottom, between the map and the
 /// orders, so that the middle of the window stays free.
 struct Places {
-    /// The time and the goals.
+    /// The time.
     status: Pos2,
     /// Next to the map. Nothing if the window is too narrow for that: then they
     /// go on top of the time.
@@ -453,37 +462,19 @@ impl Places {
     }
 }
 
-/// The part of the window where messages can go: above the time, and next to or
-/// above the requests.
-pub fn room_for_messages(context: &egui::Context) -> Rect {
-    let rect = |name: &str| {
-        let id = Id::unique(name);
-        context.memory(|memory| {
-            let layer = LayerId::new(Order::Middle, id);
-            let is_visible = memory.areas().visible_last_frame(&layer);
-            memory.area_rect(id).filter(|_| is_visible)
-        })
-    };
-    let mut room = context.content_rect().shrink(MARGIN);
-    let Some(status) = rect(STATUS) else {
-        return room;
-    };
-    room.max.y = status.top() - 8.0;
-    // The same distance on both sides of the time.
-    let mut left = room.left();
-    if let Some(requests) = rect(REQUESTS) {
-        if requests.right() <= status.left() {
-            left = requests.right() + 8.0;
-        } else {
-            room.max.y = requests.top() - 8.0;
-        }
-    }
-    let middle = status.center().x;
-    let half = (middle - left).min(room.right() - middle);
-    Rect::from_x_y_ranges(middle - half..=middle + half, room.y_range())
+/// Where the free space on the right begins, below the goals.
+pub fn below_goals(context: &egui::Context) -> f32 {
+    let id = Id::unique(GOALS);
+    let goals = context.memory(|memory| {
+        let layer = LayerId::new(Order::Middle, id);
+        let is_visible = memory.areas().visible_last_frame(&layer);
+        memory.area_rect(id).filter(|_| is_visible)
+    });
+    let top = context.content_rect().top() + MARGIN;
+    goals.map_or(top, |goals| goals.bottom() + 8.0)
 }
 
-/// Time and goals at the bottom. Returns what they cover.
+/// The clock at the bottom. Returns what it covers.
 fn status_bar(context: &egui::Context, corner: Pos2, scene: &mut Scene) -> Rect {
     let area = egui::Area::new(Id::unique(STATUS))
         .fixed_pos(corner)
@@ -497,14 +488,24 @@ fn status_bar(context: &egui::Context, corner: Pos2, scene: &mut Scene) -> Rect 
                     ui.add_sized([74.0, 24.0], egui::Label::new(time.color(Color32::WHITE)));
                     // 0 stands still.
                     let speeds = [
-                        (0.0, "Pause", "Space bar"),
+                        (0.0, "II", "Pause (space bar)"),
                         (SPEEDS[0], "1×", "Real time"),
                         (SPEEDS[1], "5×", ""),
                         (SPEEDS[2], "10×", ""),
                         (SPEEDS[3], "20×", ""),
                     ];
                     let now = if scene.paused { 0.0 } else { scene.time_scale };
-                    match theme::choice(ui, "", Some(now), &speeds) {
+                    let room = if scene.fleet.has_enemies() {
+                        AUTO_PAUSE
+                    } else {
+                        0.0
+                    };
+                    let size = vec2(ui.available_width() - room, 24.0);
+                    let row = Layout::left_to_right(Align::Center);
+                    let speed = ui.allocate_ui_with_layout(size, row, |ui| {
+                        theme::choice(ui, "", Some(now), &speeds)
+                    });
+                    match speed.inner {
                         Some(0.0) => scene.paused = true,
                         Some(speed) => {
                             scene.time_scale = speed;
@@ -512,22 +513,37 @@ fn status_bar(context: &egui::Context, corner: Pos2, scene: &mut Scene) -> Rect 
                         }
                         None => {}
                     }
+                    if room > 0.0 {
+                        let hint = "Stops the clock when missiles come in. Otherwise it only \
+                                    slows down to normal speed.";
+                        ui.checkbox(&mut scene.pause_on_alert, "Auto-pause")
+                            .on_hover_text(hint);
+                    }
                 });
-                if scene.fleet.has_enemies() {
-                    show_goals(ui, &scene.battle.scenario);
-                    ui.checkbox(&mut scene.pause_on_alert, "Pause when attacked")
-                        .on_hover_text(
-                            "Stops the clock when missiles come in. Otherwise it only slows down \
-                             to normal speed.",
-                        );
-                }
             });
         });
     theme::brackets(context, &area.response, theme::EDGE);
     area.response.rect
 }
 
-fn show_goals(ui: &mut Ui, scenario: &Scenario) {
+/// What the battle is about, in the upper right corner.
+fn show_goals(context: &egui::Context, scenario: &Scenario) {
+    if scenario.battle.goals.is_empty() {
+        return;
+    }
+    let area = egui::Area::new(Id::unique(GOALS))
+        .anchor(Align2::RIGHT_TOP, [-MARGIN, MARGIN])
+        .show(context, |ui| {
+            theme::frame().show(ui, |ui| {
+                ui.set_width(PANEL_WIDTH);
+                ui.label(theme::title("Objectives"));
+                list_goals(ui, scenario);
+            });
+        });
+    theme::brackets(context, &area.response, theme::EDGE);
+}
+
+fn list_goals(ui: &mut Ui, scenario: &Scenario) {
     for (goal, progress) in scenario.battle.goals.iter().zip(&scenario.progress) {
         let (who, color) = match goal.side {
             Side::Ally => ("You", OWN_COLOR),
@@ -543,10 +559,12 @@ fn show_goals(ui: &mut Ui, scenario: &Scenario) {
         };
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(text).size(13.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let share = RichText::new(format!("{:.0}%", progress * 100.0));
                 ui.label(share.font(theme::display(11.0)).color(color));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).size(13.0)).wrap());
+                });
             });
         });
         theme::meter(ui, progress, color.gamma_multiply(0.85));
@@ -682,6 +700,8 @@ pub fn flying_aircraft(scene: &Scene) -> Vec<(&Projectile, String)> {
 
 /// For lists: how far, which way and how well it is known.
 pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
+    // Lists have no room for hull numbers, "USS Arleigh Burke (DDG-51)".
+    let short = |model: &str| model.split(" (").next().unwrap_or_default().to_string();
     let way = describe_way(contact.position - from);
     let how = match contact.source {
         _ if contact.age > 30.0 => format!("{:.0} min ago", (contact.age / 60.0).ceil()),
@@ -695,10 +715,13 @@ pub fn describe_contact(contact: &Contact, from: Vec2) -> String {
         (Some(ShipClass::Fishing), Standing::Hostile) => "raider, ".into(),
         (Some(ShipClass::Fishing), Standing::Harmless) => "innocent, ".into(),
         (Some(class), _) => match &contact.model {
-            Some(model) => format!("{model}, "),
+            Some(model) => format!("{}, ", short(model)),
             None => format!("{}, ", class.name(1)),
         },
-        (None, _) => String::new(),
+        (None, _) => match contact.echo {
+            Some(echo) => format!("{}, ", radar::describe(echo)),
+            None => String::new(),
+        },
     };
     format!("{}: {kind}{way}, {how}", contact.id)
 }

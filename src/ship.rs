@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::combat::damage::{Damage, Hit, SINKING_TIME};
+use crate::combat::radar;
 use crate::combat::weapons::Equipment;
 use crate::data::{DiveDef, ShipClass, ShipDef};
 use crate::navigation::{Chart, Seabed};
@@ -28,6 +29,8 @@ const LOOK_AHEAD: f32 = 25.0;
 
 /// Metres per second at which submarines dive and rise.
 const DIVE_SPEED: f32 = 1.5;
+/// Height of the masts of a ship, as a share of its length.
+pub const MASTS: f32 = 0.15;
 /// Metres by which the hull has to be under water to be out of sight.
 const HIDDEN: f32 = 3.0;
 /// Metres in which waves lose most of their strength under water.
@@ -71,6 +74,8 @@ pub struct Hull {
     pub class: ShipClass,
     /// Compared to a warship.
     pub noise: f32,
+    /// Radar cross section in square metres, on average from all sides.
+    pub echo: f32,
     /// Only submarines have it.
     pub dive: Option<DiveDef>,
     /// Where a helicopter lands, as `ShipDef::flight_deck`.
@@ -89,6 +94,10 @@ impl Hull {
             displacement: ship.displacement.clamp(50.0, 700_000.0),
             class: ship.class,
             noise: ship.noise.clamp(0.0, 10.0),
+            echo: ship
+                .radar_cross_section
+                .unwrap_or_else(|| radar::plain_echo(ship.displacement))
+                .clamp(1.0, 1e7),
             dive: ship.dive,
             flight_deck: ship.flight_deck.map(Vec3::from),
         }
@@ -267,7 +276,7 @@ impl Ship {
         match self.hull.dive {
             // The ends of the masts stay above water at periscope depth.
             Some(dive) => dive.periscope + 1.5 - self.depth,
-            None => self.hull.length * 0.15,
+            None => self.hull.length * MASTS,
         }
     }
 
@@ -746,6 +755,7 @@ mod tests {
             displacement: 8000.0,
             class: ShipClass::Warship,
             noise: 1.0,
+            echo: 10_000.0,
             dive: None,
             flight_deck: None,
         }
