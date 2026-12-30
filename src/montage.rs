@@ -118,6 +118,7 @@ pub fn stage(catalog: &Catalog, name: &str) -> Level {
                 position,
                 heading: 0.0,
                 loadout: None,
+                helicopter: None,
                 group: Some(troupe.name.into()),
             });
         }

@@ -2,14 +2,16 @@
 //! it changes; the app then rebuilds the scene from it, exactly as it would
 //! from a file. Orders and the ships of a group are in `command.rs`.
 
+use std::collections::BTreeMap;
+
 use egui::{Color32, ComboBox, DragValue, Slider, Ui};
 use glam::Vec2;
 
 use crate::combat::scenario::{BattleDef, Escort, Goal, GoalDef, Intel, Mode, TaskForceDef, Zone};
 use crate::command::Command;
 use crate::data::{
-    self, Catalog, GroupRole, LandPlacement, Level, ShipClass, ShipPlacement, Side, level_names,
-    level_path, limits, slug,
+    self, Catalog, GroupRole, HelicopterDef, LandPlacement, Level, ShipClass, ShipDef,
+    ShipPlacement, Side, level_names, level_path, limits, slug,
 };
 use crate::import_ui::ImportUi;
 use crate::orders::{Depth, RadarMode};
@@ -70,6 +72,7 @@ impl Change {
                     && a.position == b.position
                     && a.heading == b.heading
                     && a.loadout == b.loadout
+                    && a.helicopter == b.helicopter
             });
         if !same_ships || before.land != after.land {
             Self::Edited
@@ -383,6 +386,7 @@ impl DevMenu {
                         let names = ship.loadouts.iter().map(|l| &l.name);
                         choose_loadout(ui, &mut placement.loadout, names);
                     }
+                    choose_helicopter(ui, &mut placement.helicopter, &placement.ship, catalog);
                     position(ui, &mut placement.position, 1.0);
                     ui.add(
                         Slider::new(&mut placement.heading, 0.0..=360.0)
@@ -434,6 +438,7 @@ impl DevMenu {
                 position: rounded(scene.camera.sea_in_view()),
                 heading: 0.0,
                 loadout: None,
+                helicopter: None,
                 group: None,
             });
         }
@@ -812,6 +817,60 @@ fn choose<'a>(
                 }
             });
     });
+}
+
+/// Which helicopter a ship takes along, if it has room for one.
+pub fn choose_helicopter(
+    ui: &mut Ui,
+    current: &mut Option<HelicopterDef>,
+    ship: &str,
+    catalog: &Catalog,
+) {
+    let has_deck = |ship: &ShipDef| ship.flight_deck.is_some();
+    if !catalog.ships.get(ship).is_some_and(has_deck) || catalog.aircraft.is_empty() {
+        *current = None; // another type of ship had it
+        return;
+    }
+    let name = |choice: &HelicopterDef| match catalog.aircraft.get(&choice.aircraft) {
+        Some(aircraft) => {
+            let load = choice.loadout.as_ref().unwrap_or(&aircraft.load_name);
+            format!("{}, {}", aircraft.short_name, load.to_lowercase())
+        }
+        None => choice.aircraft.clone(),
+    };
+    let none = "No helicopter";
+    let text = current.as_ref().map_or(none.into(), name);
+    let choices = ComboBox::from_id_salt("helicopter")
+        .width(200.0)
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(current, None, none);
+            for (id, aircraft) in &catalog.aircraft {
+                let named = aircraft.loadouts.iter().map(|l| Some((&l.name, &l.load)));
+                for loadout in std::iter::once(None).chain(named) {
+                    let choice = HelicopterDef {
+                        aircraft: id.clone(),
+                        loadout: loadout.map(|(name, _)| name.clone()),
+                    };
+                    let load = loadout.map_or(&aircraft.load, |(_, load)| load);
+                    let text = format!("{} (+{} points)", name(&choice), aircraft.cost);
+                    ui.selectable_value(current, Some(choice), text)
+                        .on_hover_text(describe_load(load, catalog));
+                }
+            }
+        });
+    choices.response.on_hover_text(
+        "It takes off when you give its group a place to patrol, finds submarines with a sonar \
+         that it lowers into the water, and can attack far away from the ship",
+    );
+}
+
+fn describe_load(load: &BTreeMap<String, u32>, catalog: &Catalog) -> String {
+    let load = load.iter().map(|(id, count)| {
+        let munition = catalog.arsenal.known_munition(id);
+        format!("{count} {}", munition.map_or(id, |munition| &munition.name))
+    });
+    load.collect::<Vec<_>>().join("\n")
 }
 
 fn choose_loadout<'a>(

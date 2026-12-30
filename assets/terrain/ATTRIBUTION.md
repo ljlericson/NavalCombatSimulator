@@ -23,4 +23,12 @@ Tilezen. Include these credits wherever the terrain is distributed:
 * United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data
   courtesy of the U.S. Geological Survey.
 
+Changes that `import-terrain` makes to the data: the resolution is changed to fit the size
+of the map, spikes and other obvious mistakes are taken out, and near the coast the depth
+of the sea is made up, because the data has no usable depths there.
+
+`fiordland` was also corrected by hand. In the source data a flat block about 240 m high
+covers the head of Milford Sound and the valley floor behind it. It was replaced by water
+and by flat land a few metres high. Importing the area again would bring the block back.
+
 Source of this list: https://github.com/tilezen/joerd/blob/master/docs/attribution.md

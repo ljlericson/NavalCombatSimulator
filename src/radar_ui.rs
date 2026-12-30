@@ -9,10 +9,11 @@ use egui::{
 };
 use glam::Vec2;
 
+use crate::combat::helicopters::PATROL_RADIUS;
 use crate::combat::sensors::{self, Contact, Source};
 use crate::combat::sonar;
-use crate::combat_ui::{contact_color, describe_contact, kind, merchant_color};
-use crate::command::{Command, bearing, describe_move};
+use crate::combat_ui::{contact_color, describe_contact, flying_helicopters, kind, merchant_color};
+use crate::command::{Command, bearing};
 use crate::data::{Level, ShipClass, Side, limits};
 use crate::navigation::Seabed;
 use crate::scene::Scene;
@@ -384,7 +385,7 @@ impl RadarScope {
         self.paint_contacts(painter, map, scene, command);
 
         for missile in &scene.battle.projectiles.flying {
-            if !missile.is_noticed_by(Side::Ally) {
+            if !missile.is_noticed_by(Side::Ally) || missile.is_aircraft() {
                 continue;
             }
             let color = match missile.side {
@@ -398,6 +399,8 @@ impl RadarScope {
             painter.circle_filled(at, if map.is_large { 2.6 } else { 1.8 }, color);
         }
 
+        self.paint_helicopters(painter, map, scene, command);
+
         let camera = scene.camera.position;
         let at = map.to_screen(Vec2::new(camera.x, camera.z));
         let forward = scene.camera.forward();
@@ -409,6 +412,44 @@ impl RadarScope {
         }
         let frame = Stroke::new(1.0, theme::EDGE);
         painter.rect_stroke(map.rect, 0.0, frame, StrokeKind::Inside);
+    }
+
+    /// Those in the air, and where the selected group sent its own.
+    fn paint_helicopters(
+        &self,
+        painter: &egui::Painter,
+        map: Map,
+        scene: &Scene,
+        command: &Command,
+    ) {
+        let selected = command.selected_group();
+        let group = selected.filter(|&group| scene.may_command(group));
+        if let Some(group) = group
+            && let Some(patrol) = scene.fleet.groups[group].patrol
+            && scene.fleet.has_helicopter(group)
+        {
+            let at = map.to_screen(patrol);
+            let radius = PATROL_RADIUS / map.scale;
+            let color = SELECTED_COLOR.gamma_multiply(0.7);
+            painter.circle_stroke(at, radius, Stroke::new(1.0, color));
+            if self.layers.names {
+                let above = at - Size::new(0.0, radius + 2.0);
+                let font = theme::display(11.0);
+                painter.text(above, Align2::CENTER_BOTTOM, "Patrol", font, color);
+            }
+        }
+        for (side, place, text) in flying_helicopters(scene) {
+            let color = if side == Side::Ally {
+                OWN_COLOR
+            } else {
+                ENEMY_COLOR
+            };
+            let at = map.to_screen(Vec2::new(place.x, place.z));
+            helicopter_mark(painter, at, color);
+            if map.is_large && self.layers.names && command.map.range < NAMES_RANGE {
+                label(painter, at, &text, color);
+            }
+        }
     }
 
     /// How far the selected group can see and hear, and be heard.
@@ -570,7 +611,7 @@ impl RadarScope {
                     let stroke = Stroke::new(2.0, SELECTED_COLOR);
                     dashes(painter, map.to_screen(center), at, stroke);
                 }
-                describe_move(painter, scene, group, place, at);
+                command.describe_place(painter, scene, group, place, at);
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
             } else if response.dragged() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -658,7 +699,7 @@ fn zoom_buttons(ui: &mut egui::Ui, view: &mut MapView) {
 /// What the signs mean.
 fn legend(ui: &mut egui::Ui) {
     type Sign = fn(&egui::Painter, Pos2);
-    let signs: [(Sign, &str); 6] = [
+    let signs: [(Sign, &str); 8] = [
         (
             |painter, at| own_sign(painter, at, OWN_COLOR, false),
             "Own ship",
@@ -682,6 +723,16 @@ fn legend(ui: &mut egui::Ui) {
         (
             |painter, at| diamond(painter, at, ENEMY_COLOR, false, false),
             "Uncertain",
+        ),
+        (
+            |painter, at| helicopter_mark(painter, at, OWN_COLOR),
+            "Helicopter",
+        ),
+        (
+            |painter, at| {
+                painter.circle_filled(at, 2.6, ENEMY_COLOR);
+            },
+            "Missile",
         ),
     ];
     egui::Grid::new("legend")
@@ -938,6 +989,14 @@ fn square(painter: &egui::Painter, at: Pos2, color: Color32, is_certain: bool) {
     let rect = Rect::from_center_size(at, Size::splat(9.5));
     let fill = color.gamma_multiply(if is_certain { 0.35 } else { 0.0 });
     painter.rect(rect, 0.0, fill, Stroke::new(1.6, color), StrokeKind::Middle);
+}
+
+/// Seen from above: a hull and four rotor blades.
+fn helicopter_mark(painter: &egui::Painter, at: Pos2, color: Color32) {
+    for blade in [Size::new(5.0, 5.0), Size::new(5.0, -5.0)] {
+        painter.line_segment([at - blade, at + blade], Stroke::new(1.3, color));
+    }
+    painter.circle_filled(at, 2.4, color);
 }
 
 fn ship_mark(painter: &egui::Painter, map: Map, ship: &Ship, color: Color32) {

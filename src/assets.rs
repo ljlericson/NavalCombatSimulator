@@ -1,27 +1,38 @@
 //! Turns a level into a scene, loading the models and terrain it needs.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, path::Path, rc::Rc};
 
-use anyhow::Context;
-use glam::Vec2;
+use anyhow::{Context, bail, ensure};
+use glam::{Vec2, Vec3};
 
+use crate::combat::helicopters::Helicopter;
 use crate::combat::projectiles::on_ship;
 use crate::combat::weapons::Equipment;
-use crate::data::{Catalog, Level};
+use crate::data::{Catalog, HelicopterDef, Level};
 use crate::environment::Environment;
 use crate::fleet::When;
 use crate::land::Terrain;
 use crate::model::Model;
 use crate::renderer::Renderer;
-use crate::scene::{Contents, Object, Scene, heading_rotation};
+use crate::scene::{Contents, HelicopterLook, Object, RotorLook, Scene, heading_rotation};
 use crate::ship::{Hull, Ship};
 use crate::terrain::Heightmap;
 use crate::waves::Sea;
+
+/// What every missile looks like: which way it points in the file, and how long
+/// it is there.
+const MISSILE: &str = "assets/models/missile/scene.gltf";
+const MISSILE_HEADING: f32 = 90.0;
+const MISSILE_LENGTH: f32 = 4.18;
 
 pub struct Assets {
     pub catalog: Catalog,
     /// By ship id. `None` if loading failed, so it isn't tried again every time.
     models: HashMap<String, Option<Rc<Model>>>,
+    /// By aircraft id: the airframe, and then its rotors.
+    aircraft: HashMap<String, Option<Rc<Vec<Rc<Model>>>>>,
+    /// The outer one is `None` until it is needed.
+    missile: Option<Option<Rc<Model>>>,
     /// By terrain and biome id.
     terrains: HashMap<(String, String), Option<Rc<Terrain>>>,
 }
@@ -31,6 +42,8 @@ impl Assets {
         Self {
             catalog,
             models: HashMap::new(),
+            aircraft: HashMap::new(),
+            missile: None,
             terrains: HashMap::new(),
         }
     }
@@ -46,6 +59,9 @@ impl Assets {
         let ships = &level.ships;
         self.models
             .retain(|id, _| ships.iter().any(|s| s.ship == *id));
+        let helicopters = || ships.iter().filter_map(|ship| ship.helicopter.as_ref());
+        self.aircraft
+            .retain(|id, _| helicopters().any(|h| h.aircraft == *id));
         self.terrains.retain(|(terrain, biome), _| {
             level
                 .land
@@ -65,7 +81,9 @@ impl Assets {
                 .or_insert_with_key(|id| {
                     keep_problem(load_ship(renderer, &self.catalog, id), &mut problems)
                 });
+            let model = model.clone();
             if let (Some(model), Some(ship)) = (model, self.catalog.ships.get(&placement.ship)) {
+                let name = ship.name.clone();
                 let position = Vec2::from(placement.position);
                 let heading = placement.heading.to_radians();
                 let mut ship_state = Ship::new(Hull::new(ship), index, position, heading, &sea);
@@ -76,13 +94,33 @@ impl Assets {
                     Equipment::default()
                 });
                 let object = Object {
-                    model: model.clone(),
+                    model,
                     position: on_ship(ship.model_offset.into()),
                     rotation: heading_rotation(-ship.model_heading),
                     scale: ship.scale,
                 };
+                if let Some(wanted) = &placement.helicopter {
+                    let home = contents.ships.len();
+                    match self.helicopter(renderer, wanted, home, &ship_state) {
+                        Ok(helicopter) => contents.helicopters.push(helicopter),
+                        Err(e) => problems.push(format!("{name}: {e:#}")),
+                    }
+                }
                 contents.ships.push((ship_state, object));
             }
+        }
+
+        if level.battle.is_some() {
+            let missile = self.missile.get_or_insert_with(|| {
+                let missile = renderer.load_model(Path::new(MISSILE), [1.0; 3], &[]);
+                keep_problem(missile.and_then(whole), &mut problems)
+            });
+            contents.missile = missile.clone().map(|model| Object {
+                model,
+                position: Vec3::ZERO,
+                rotation: heading_rotation(-MISSILE_HEADING),
+                scale: 1.0 / MISSILE_LENGTH,
+            });
         }
 
         for placement in &level.land {
@@ -115,6 +153,62 @@ impl Assets {
         scene.start_battle(level.battle.as_ref());
         problems
     }
+
+    /// The helicopter of a ship, with everything that shows it.
+    fn helicopter(
+        &mut self,
+        renderer: &Renderer,
+        wanted: &HelicopterDef,
+        home: usize,
+        ship: &Ship,
+    ) -> anyhow::Result<(Helicopter, HelicopterLook)> {
+        let id = &wanted.aircraft;
+        ensure!(ship.hull.flight_deck.is_some(), "it has no flight deck");
+        let definition = self.catalog.aircraft.get(id);
+        let definition = definition.with_context(|| format!("there is no aircraft '{id}'"))?;
+        let arsenal = &self.catalog.arsenal;
+        let airframe = arsenal.arm(definition, wanted.loadout.as_deref())?;
+        if !self.aircraft.contains_key(id) {
+            let path = self.catalog.aircraft_model_path(id).unwrap_or_default();
+            let rotors = definition.rotors.iter();
+            let rotors: Vec<_> = rotors.map(|r| [r.from.into(), r.to.into()]).collect();
+            let parts = renderer.load_model(&path, definition.paint, &rotors);
+            // Only once, even if it doesn't work.
+            let loaded = parts.map(|parts| Rc::new(parts.into_iter().map(Rc::new).collect()));
+            self.aircraft
+                .insert(id.clone(), loaded.as_ref().ok().cloned());
+            loaded?;
+        }
+        let parts = self.aircraft[id].as_ref();
+        let parts = parts.with_context(|| format!("the model of '{id}' could not be loaded"))?;
+        let [body, rotors @ ..] = parts.as_slice() else {
+            bail!("the model of '{id}' is empty");
+        };
+        let look = HelicopterLook {
+            body: Object {
+                model: body.clone(),
+                position: on_ship(definition.model_offset.into()),
+                rotation: heading_rotation(-definition.model_heading),
+                scale: definition.scale,
+            },
+            rotors: rotors
+                .iter()
+                .zip(&definition.rotors)
+                .map(|(model, rotor)| RotorLook {
+                    model: model.clone(),
+                    center: rotor.center.into(),
+                    axis: Vec3::from(rotor.axis).normalize_or(Vec3::Y),
+                    turns: rotor.rpm / 60.0,
+                })
+                .collect(),
+        };
+        Ok((Helicopter::new(Rc::new(airframe), home, ship), look))
+    }
+}
+
+/// A model that wasn't split into parts.
+fn whole(parts: Vec<Model>) -> anyhow::Result<Model> {
+    parts.into_iter().next().context("the model is empty")
 }
 
 fn keep_problem<T>(result: anyhow::Result<T>, problems: &mut Vec<String>) -> Option<Rc<T>> {
@@ -128,7 +222,9 @@ fn load_ship(renderer: &Renderer, catalog: &Catalog, id: &str) -> anyhow::Result
     let path = catalog
         .ship_model_path(id)
         .with_context(|| format!("there is no ship called '{id}'"))?;
-    renderer.load_model(&path)
+    renderer
+        .load_model(&path, catalog.ships[id].paint, &[])
+        .and_then(whole)
 }
 
 fn load_terrain(

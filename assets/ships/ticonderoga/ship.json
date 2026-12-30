@@ -1,0 +1,306 @@
+{
+  "name": "USS Bunker Hill (CG-52)",
+  "model": "../../models/ticond_cruisor/scene.glb",
+  "model_heading": 90,
+  "scale": 0.254,
+  "model_offset": [
+    12.3,
+    -1.4,
+    90.7
+  ],
+  "paint": [
+    0.4,
+    0.42,
+    0.44
+  ],
+  "draught": 10.2,
+  "length": 163,
+  "beam": 16.8,
+  "max_speed": 32,
+  "turning_radius": 320,
+  "displacement": 9800,
+  "class": "warship",
+  "cost": 14,
+  "flight_deck": [
+    0,
+    8.5,
+    -38
+  ],
+  "radar": {
+    "name": "AN/SPY-1B",
+    "height": 20,
+    "range": 320000,
+    "channels": 4
+  },
+  "sonar": {
+    "name": "AN/SQS-53B",
+    "range": 16000,
+    "active_range": 13000
+  },
+  "towed_sonar": {
+    "name": "AN/SQR-19",
+    "range": 60000,
+    "max_speed": 16,
+    "deploy_time": 240
+  },
+  "weapons": [
+    {
+      "mount": "mk45",
+      "name": "Forward gun",
+      "position": [
+        0,
+        11,
+        58.4
+      ],
+      "facing": 0,
+      "arc": 300,
+      "capacity": 600,
+      "load": {
+        "5in": 600
+      }
+    },
+    {
+      "mount": "mk41",
+      "name": "Forward VLS",
+      "position": [
+        0,
+        7,
+        46
+      ],
+      "capacity": 61,
+      "load": {
+        "sm2": 40,
+        "essm": 16,
+        "tomahawk": 13,
+        "asroc": 4
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Port CIWS",
+      "position": [
+        -6.3,
+        18,
+        7.6
+      ],
+      "facing": 270,
+      "arc": 220,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "phalanx",
+      "name": "Starboard CIWS",
+      "position": [
+        6.3,
+        18,
+        7.6
+      ],
+      "facing": 90,
+      "arc": 220,
+      "capacity": 1550,
+      "load": {
+        "20mm": 1550
+      }
+    },
+    {
+      "mount": "mk38",
+      "name": "Port Mk 38",
+      "position": [
+        -8.5,
+        9,
+        -8
+      ],
+      "facing": 270,
+      "arc": 160,
+      "capacity": 1500,
+      "load": {
+        "25mm": 1500
+      }
+    },
+    {
+      "mount": "mk38",
+      "name": "Starboard Mk 38",
+      "position": [
+        8.5,
+        9,
+        -8
+      ],
+      "facing": 90,
+      "arc": 160,
+      "capacity": 1500,
+      "load": {
+        "25mm": 1500
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Port torpedo tubes",
+      "position": [
+        -8,
+        6,
+        -50
+      ],
+      "facing": 270,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk32",
+      "name": "Starboard torpedo tubes",
+      "position": [
+        8,
+        6,
+        -50
+      ],
+      "facing": 90,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "mk46": 3
+      }
+    },
+    {
+      "mount": "mk41",
+      "name": "Aft VLS",
+      "position": [
+        0,
+        6.5,
+        -57
+      ],
+      "capacity": 61,
+      "load": {
+        "sm2": 40,
+        "essm": 16,
+        "tomahawk": 13,
+        "asroc": 4
+      }
+    },
+    {
+      "mount": "mk45",
+      "name": "Aft gun",
+      "position": [
+        0,
+        7,
+        -68.5
+      ],
+      "facing": 180,
+      "arc": 300,
+      "capacity": 600,
+      "load": {
+        "5in": 600
+      }
+    },
+    {
+      "mount": "mk141",
+      "name": "Harpoon launchers",
+      "position": [
+        -4,
+        6,
+        -78
+      ],
+      "capacity": 8,
+      "load": {
+        "harpoon": 8
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Port decoy launchers",
+      "position": [
+        -8.5,
+        12,
+        20
+      ],
+      "facing": 270,
+      "arc": 360,
+      "capacity": 40,
+      "load": {
+        "chaff": 18,
+        "flare": 12,
+        "chaff_rocket": 10
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Starboard decoy launchers",
+      "position": [
+        8.5,
+        12,
+        20
+      ],
+      "facing": 90,
+      "arc": 360,
+      "capacity": 40,
+      "load": {
+        "chaff": 18,
+        "flare": 12,
+        "chaff_rocket": 10
+      }
+    },
+    {
+      "mount": "torpedo_decoy",
+      "position": [
+        0,
+        4,
+        -80
+      ],
+      "capacity": 6,
+      "load": {
+        "nixie": 6
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Air defence",
+      "load": {
+        "Forward VLS": {
+          "sm2": 49,
+          "essm": 48
+        },
+        "Aft VLS": {
+          "sm2": 49,
+          "essm": 48
+        }
+      }
+    },
+    {
+      "name": "Strike",
+      "load": {
+        "Forward VLS": {
+          "sm2": 29,
+          "essm": 16,
+          "tomahawk": 28
+        },
+        "Aft VLS": {
+          "sm2": 29,
+          "essm": 16,
+          "tomahawk": 28
+        }
+      }
+    },
+    {
+      "name": "Submarine hunter",
+      "load": {
+        "Forward VLS": {
+          "sm2": 37,
+          "essm": 32,
+          "tomahawk": 4,
+          "asroc": 12
+        },
+        "Aft VLS": {
+          "sm2": 37,
+          "essm": 32,
+          "tomahawk": 4,
+          "asroc": 12
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,256 @@
+{
+  "name": "Cook Strait crossing",
+  "sea_state": 4,
+  "weather": {
+    "cloud_coverage": 0.5,
+    "cloud_base": 1100,
+    "visibility_km": 28,
+    "sun_heading": 320,
+    "sun_elevation": 30
+  },
+  "ships": [
+    {
+      "ship": "supply",
+      "position": [
+        27000,
+        27000
+      ],
+      "heading": 325,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        28000,
+        27700
+      ],
+      "heading": 325,
+      "group": "Convoy"
+    },
+    {
+      "ship": "supply",
+      "position": [
+        27300,
+        28600
+      ],
+      "heading": 325,
+      "group": "Convoy"
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        24800,
+        25800
+      ],
+      "heading": 325,
+      "group": "Close escort",
+      "loadout": "Submarine hunter",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "hobart",
+      "position": [
+        27200,
+        24400
+      ],
+      "heading": 325,
+      "group": "Close escort",
+      "loadout": "Air defence",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "ticonderoga",
+      "position": [
+        17500,
+        17500
+      ],
+      "heading": 345,
+      "group": "Vanguard",
+      "helicopter": {
+        "aircraft": "seahawk",
+        "loadout": "Strike"
+      }
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        16400,
+        18400
+      ],
+      "heading": 345,
+      "group": "Vanguard"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        11000,
+        -2000
+      ],
+      "heading": 150,
+      "group": "Red wolf one"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        14000,
+        -24000
+      ],
+      "heading": 170,
+      "group": "Red wolf two"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -18000,
+        -27000
+      ],
+      "heading": 110,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -19200,
+        -27800
+      ],
+      "heading": 110,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        33000,
+        -36000
+      ],
+      "heading": 220,
+      "group": "Red two"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        34000,
+        -37000
+      ],
+      "heading": 220,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Convoy",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 14,
+      "orders": [
+        "move to 9000 -36000"
+      ],
+      "automatic": true
+    },
+    {
+      "name": "Close escort",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": [
+        "escort group 1"
+      ],
+      "automatic": true,
+      "towing": true
+    },
+    {
+      "name": "Vanguard",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red wolf one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 8,
+      "orders": [],
+      "depth": "deep"
+    },
+    {
+      "name": "Red wolf two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 8,
+      "orders": [],
+      "depth": "deep"
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Three supply ships left Wellington and have to get through Cook Strait to the north. The strait is deep enough for submarines, and warships were seen among the islands on both sides of it, where the hills hide them from your radar. Let your helicopters look ahead: they see over the hills, and find submarines with the sonar that they lower into the water.",
+    "zones": [
+      {
+        "name": "Exit",
+        "position": [
+          9000,
+          -36000
+        ],
+        "radius": 3000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "reach",
+          "zone": "Exit",
+          "share": 0.5,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6,
+          "only": "supply"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 300
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 46,
+      "enemy_points": 0
+    },
+    "intel": "rough"
+  },
+  "land": [
+    {
+      "terrain": "cook_strait",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

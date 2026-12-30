@@ -396,6 +396,44 @@ impl Effects {
         }
     }
 
+    /// Chaff and flares that a helicopter leaves behind.
+    pub fn aircraft_decoys(&mut self, at: Vec3, velocity: Vec3, chaff: bool, flares: bool) {
+        if chaff {
+            for _ in 0..5 {
+                let velocity = velocity * 0.15 + self.scatter() * 4.0;
+                self.add(Particle {
+                    position: at,
+                    velocity,
+                    size: 2.5,
+                    growth: 2.5,
+                    color: CHAFF,
+                    opacity: 0.45,
+                    drag: 1.2,
+                    weight: 0.4,
+                    life: 7.0,
+                    ..Default::default()
+                });
+            }
+        }
+        if flares {
+            // Thrown out to both sides.
+            let aside = velocity.cross(Vec3::Y).normalize_or(Vec3::X);
+            for side in [-1.0, -0.7, -0.4, 0.4, 0.7, 1.0] {
+                let velocity = velocity * 0.5 + aside * side * 18.0 + self.scatter() * 3.0;
+                self.add(Particle {
+                    shape: Shape::Glow,
+                    position: at,
+                    velocity: velocity + Vec3::Y * 4.0,
+                    size: 1.8,
+                    heat: 1.2,
+                    weight: 5.0,
+                    life: 4.5,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
     /// The trail of a small rocket that needs `time` seconds.
     pub fn rocket(&mut self, from: Vec3, to: Vec3, time: f32) {
         // Thrown up so that it is at the right height at the end.
@@ -620,6 +658,34 @@ impl Effects {
                 opacity: 0.05 + 0.14 * strength.min(1.0),
                 drag: 0.5,
                 weight: GRAVITY * 0.8,
+                life,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Spray that the rotor of a low helicopter blows away in all directions.
+    /// `strength` goes up to 1.
+    pub fn downwash(&mut self, position: Vec3, strength: f32, dt: f32) {
+        let mut left = dt * 260.0 * strength;
+        while left > 0.0 && self.random.chance(left) {
+            left -= 1.0;
+            let angle = self.range(0.0, std::f32::consts::TAU);
+            let out = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let start = self.range(4.0, 9.0);
+            let speed = self.range(5.0, 11.0);
+            let up = self.range(0.3, 1.6);
+            let life = self.range(0.7, 1.5);
+            self.add(Particle {
+                position: position.with_y(0.3) + out * start,
+                velocity: out * speed + Vec3::Y * up,
+                size: 1.2,
+                growth: 2.2,
+                stretch: out * speed * 0.05,
+                color: FOAM,
+                opacity: 0.22 * strength,
+                drag: 0.9,
+                weight: GRAVITY * 0.1,
                 life,
                 ..Default::default()
             });

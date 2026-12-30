@@ -7,7 +7,7 @@ use egui::{Align2, ComboBox, DragValue, RichText, Ui};
 
 use crate::combat::scenario::{BattleDef, Goal, GoalDef, Intel, TaskForceDef};
 use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, Side, limits};
-use crate::dev_menu::WARNING;
+use crate::dev_menu::{WARNING, choose_helicopter};
 use crate::navigation::Seabed;
 use crate::taskforce::{self, Pick, Picks, Report};
 use crate::theme;
@@ -305,6 +305,12 @@ impl Planning {
                     ui.label(format!("{} ({} points)", ship.name, ship.cost));
                     choose_loadout(ui, pick, ship, catalog);
                 });
+                if ship.flight_deck.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(24.0);
+                        choose_helicopter(ui, &mut pick.helicopter, &pick.ship, catalog);
+                    });
+                }
             });
         }
         if let Some(index) = remove {
@@ -326,6 +332,7 @@ impl Planning {
                     picks.push(Pick {
                         ship: id.clone(),
                         loadout: None,
+                        helicopter: None,
                     });
                 }
             }
@@ -376,6 +383,13 @@ fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
              contact by sonar until you know where it is, get within about 15 km and fire \
              torpedoes. To find those of the enemy, let your ships take out their towed sonars \
              and go slowly.",
+        );
+        ui.add_space(4.0);
+        ui.weak(
+            "Ships with a flight deck can take a helicopter along. Press Patrol and click the map: \
+             it dips its sonar to find submarines and looks behind hills and the horizon. It can \
+             drop torpedoes or fire missiles at ships, once you approve. It dodges missiles \
+             and has some chaff and flares, but keep it away from warships.",
         );
         ui.add_space(4.0);
         ui.weak(

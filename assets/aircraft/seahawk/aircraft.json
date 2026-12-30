@@ -1,0 +1,26 @@
+{
+  "name": "SH-60B Seahawk",
+  "short_name": "Seahawk",
+  "model": "../../models/seahawk_helicopter/scene.gltf",
+  "model_heading": 180,
+  "scale": 0.0097,
+  "model_offset": [0, 0, -1],
+  "rotors": [
+    { "from": [-850, 399, -600], "to": [850, 460, 1105], "center": [2, 430, 257], "axis": [0, -1, 0], "rpm": 258 },
+    { "from": [32.9, 245, -1100], "to": [40, 650, -690], "center": [36, 446, -895], "axis": [1, 0, 0], "rpm": 1190 }
+  ],
+  "max_speed": 145,
+  "endurance": 150,
+  "turnaround": 12,
+  "radar": { "name": "AN/APS-124", "range": 90000 },
+  "sonar": { "name": "Dipping sonar", "range": 7000 },
+  "load": { "mk46": 3 },
+  "load_name": "Submarine hunter",
+  "loadouts": [
+    { "name": "Strike", "load": { "penguin": 2 } },
+    { "name": "Mixed", "load": { "mk46": 1, "penguin": 1 } }
+  ],
+  "decoys": { "chaff": 24, "flare": 24 },
+  "reloads": 2,
+  "cost": 2
+}

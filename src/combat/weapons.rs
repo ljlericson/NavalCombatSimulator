@@ -7,7 +7,8 @@ use anyhow::{Context, ensure};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::data::{ShipDef, read_json};
+use crate::data::{AircraftDef, SensorDef, ShipDef, read_json};
+use crate::ship::KNOT;
 
 const WEAPONS_FILE: &str = "assets/weapons.json";
 
@@ -26,11 +27,18 @@ pub enum Role {
     Shell,
     /// Rounds for the automatic last line of defence.
     CloseIn,
+    /// Small missiles for the same purpose. They find their target by themselves,
+    /// so they need no radar to guide them.
+    PointDefence,
     /// Chaff and flares, fired automatically to lead a missile astray.
     Decoy,
     /// Rockets that hang a curtain of chaff in the air, which radar can't see
     /// through.
     Screen,
+    /// Not a munition at all, but a helicopter for others to shoot at: see
+    /// `helicopters.rs`.
+    #[serde(skip)]
+    Aircraft,
 }
 
 /// How a missile finds its target, or what a decoy imitates.
@@ -84,9 +92,55 @@ pub struct Munition {
     /// Follows the orders of whoever fired it until it has found something.
     #[serde(default)]
     pub wire: bool,
+    /// Of missiles, in metres. Only for looks.
+    #[serde(default = "usual_length")]
+    pub length: f32,
     /// How far shells stray, as a share of the distance.
     #[serde(default)]
     pub spread: f32,
+}
+
+impl Munition {
+    /// Those who shoot at a helicopter treat it like a missile.
+    fn aircraft(name: &str, speed: f32) -> Self {
+        Self {
+            id: String::new(),
+            name: name.into(),
+            role: Role::Aircraft,
+            range: f32::MAX,
+            min_range: 0.0,
+            speed,
+            altitude: 0.0,
+            warhead: 0.0,
+            seeker_range: 0.0,
+            seeker: Seeker::default(),
+            hit_chance: 1.0,
+            per_cell: 1,
+            payload: None,
+            torpedo: None,
+            wire: false,
+            length: usual_length(),
+            spread: 0.0,
+        }
+    }
+}
+
+/// What a type of helicopter can do, and what it takes along.
+#[derive(Clone, Debug)]
+pub struct Airframe {
+    pub name: String,
+    /// Metres per second.
+    pub speed: f32,
+    /// Seconds in the air, and on deck between two flights.
+    pub endurance: f32,
+    pub turnaround: f32,
+    pub radar: Option<SensorDef>,
+    pub sonar: Option<SensorDef>,
+    pub load: Vec<(Rc<Munition>, u32)>,
+    pub decoys: Vec<(Rc<Munition>, u32)>,
+    pub reloads: u32,
+    /// What it is to those who shoot at it.
+    pub target: Rc<Munition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +162,7 @@ pub struct MountDef {
     pub kind: MountKind,
     /// Rounds per minute.
     pub rate: f32,
-    /// Only for CIWS: the chance to stop a missile in each second.
+    /// Only for CIWS with guns: the chance to stop a missile in each second.
     #[serde(default)]
     pub stopping_power: f32,
     /// Ids of the munitions that fit.
@@ -205,6 +259,10 @@ fn one() -> f32 {
 
 fn default_channels() -> u32 {
     2
+}
+
+fn usual_length() -> f32 {
+    4.5
 }
 
 fn one_round() -> u32 {
@@ -336,6 +394,56 @@ impl Arsenal {
             radar: ship.radar.clone(),
             sonar: ship.sonar.clone(),
             towed_sonar: ship.towed_sonar.clone(),
+        })
+    }
+
+    pub fn known_munition(&self, id: &str) -> Option<&Rc<Munition>> {
+        self.munitions.get(id)
+    }
+
+    /// A helicopter with its weapons. Fails like `equip`.
+    pub fn arm(&self, aircraft: &AircraftDef, loadout: Option<&str>) -> anyhow::Result<Airframe> {
+        let name = &aircraft.name;
+        let load = match loadout {
+            Some(wanted) => {
+                let mut loadouts = aircraft.loadouts.iter();
+                let found = loadouts.find(|loadout| loadout.name == wanted);
+                &found
+                    .with_context(|| format!("{name}: no loadout called '{wanted}'"))?
+                    .load
+            }
+            None => &aircraft.load,
+        };
+        let load = load.iter().map(|(id, &count)| {
+            let munition = self.munitions.get(id);
+            let munition = munition.with_context(|| format!("{name}: unknown '{id}'"))?;
+            ensure!(
+                matches!(munition.role, Role::Torpedo | Role::AntiShip),
+                "{name}: '{id}' can't be dropped or fired from the air"
+            );
+            Ok((munition.clone(), count))
+        });
+        let decoys = aircraft.decoys.iter().map(|(id, &count)| {
+            let munition = self.munitions.get(id);
+            let munition = munition.with_context(|| format!("{name}: unknown '{id}'"))?;
+            ensure!(
+                munition.role == Role::Decoy && munition.seeker != Seeker::Sound,
+                "{name}: '{id}' doesn't fool missiles"
+            );
+            Ok((munition.clone(), count))
+        });
+        let speed = aircraft.max_speed.clamp(20.0, 400.0) * KNOT;
+        Ok(Airframe {
+            name: aircraft.short_name.clone(),
+            speed,
+            endurance: aircraft.endurance.clamp(5.0, 1000.0) * 60.0,
+            turnaround: aircraft.turnaround.clamp(0.0, 1000.0) * 60.0,
+            radar: aircraft.radar.clone(),
+            sonar: aircraft.sonar.clone(),
+            load: load.collect::<anyhow::Result<_>>()?,
+            decoys: decoys.collect::<anyhow::Result<_>>()?,
+            reloads: aircraft.reloads,
+            target: Rc::new(Munition::aircraft(&aircraft.short_name, speed)),
         })
     }
 

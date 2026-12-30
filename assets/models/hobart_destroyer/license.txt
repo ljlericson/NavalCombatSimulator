@@ -1,0 +1,11 @@
+Model Information:
+* title:	Hobart Destroyer
+* source:	https://sketchfab.com/3d-models/hobart-destroyer-f6064a6265ac45c2b6e4cbb87b4c4bdf
+* author:	ammar_ssr (https://sketchfab.com/ammar_ssr)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "Hobart Destroyer" (https://sketchfab.com/3d-models/hobart-destroyer-f6064a6265ac45c2b6e4cbb87b4c4bdf) by ammar_ssr (https://sketchfab.com/ammar_ssr) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

@@ -1,8 +1,7 @@
-//! Colour textures loaded from disk, plus the depth buffer.
+//! Colour textures, plus the depth buffer.
 
-use std::{borrow::Cow, path::Path};
+use std::borrow::Cow;
 
-use anyhow::Context;
 use image::RgbaImage;
 
 pub struct Texture {
@@ -12,14 +11,6 @@ pub struct Texture {
 
 impl Texture {
     pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-
-    pub fn load(device: &wgpu::Device, queue: &wgpu::Queue, path: &Path) -> anyhow::Result<Self> {
-        let image = image::open(path)
-            .with_context(|| format!("failed to open texture {}", path.display()))?
-            .to_rgba8();
-        let wrap = [wgpu::AddressMode::Repeat; 2];
-        Ok(Self::from_image(device, queue, &image, wrap))
-    }
 
     /// Solid purple, used in place of a texture that failed to load.
     pub fn default(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {

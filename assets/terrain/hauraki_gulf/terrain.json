@@ -1,0 +1,10 @@
+{
+  "name": "Hauraki Gulf",
+  "heightmap": "heightmap.png",
+  "size": 90000.0,
+  "min_height": -101.959435,
+  "max_height": 886.3978,
+  "latitude": -36.55,
+  "longitude": 175.12,
+  "attribution": "Terrain Tiles on AWS (Mapzen, Tilezen). See assets/terrain/ATTRIBUTION.md"
+}

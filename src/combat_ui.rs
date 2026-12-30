@@ -40,7 +40,7 @@ pub struct BattleUi {
     radar: RadarScope,
     /// What the player wants instead of the recommendation: munition and count,
     /// by request.
-    choices: HashMap<u32, (String, u32)>,
+    choices: HashMap<u32, Plan>,
     /// Open until the battle begins.
     planning: Option<Planning>,
     /// The choices of the battle that is going on, to offer them again.
@@ -261,21 +261,30 @@ impl BattleUi {
                 ui.colored_label(WARNING, format!("{left:.0} seconds to impact"));
                 Some(count as u32)
             }
+            Purpose::Aircraft { id } => {
+                let mut flying = scene.battle.projectiles.flying.iter();
+                let place = flying.find(|flying| flying.id == *id).map(|flying| {
+                    let center = scene.fleet.center(request.group).unwrap_or_default();
+                    describe_way(flying.flat() - center)
+                });
+                let place = place.unwrap_or_default();
+                ui.strong(format!("{}: shoot down helicopter, {place}", group.name));
+                None
+            }
         };
 
         let recommended = &request.options[0];
+        let same = |a: &Plan, b: &Plan| a.munition.id == b.munition.id && a.by_air == b.by_air;
         let choice = self.choices.get(&request.id).cloned();
-        let (mut id, mut count) =
-            choice.unwrap_or((recommended.munition.id.clone(), recommended.count));
-        let mut plans = request.options.iter();
-        if plans.all(|plan| plan.munition.id != id) {
+        let mut choice = choice.unwrap_or(recommended.clone());
+        if !request.options.iter().any(|plan| same(plan, &choice)) {
             // Not possible any more, perhaps because the target came too close.
-            (id, count) = (recommended.munition.id.clone(), recommended.count);
+            choice = recommended.clone();
             self.choices.remove(&request.id);
         }
-        let before = (id.clone(), count);
+        let before = choice.clone();
         for (i, plan) in request.options.iter().enumerate() {
-            let chosen = plan.munition.id == id && plan.count == count;
+            let chosen = same(plan, &choice) && plan.count == choice.count;
             let mut option = egui::Button::selectable(chosen, describe_plan(plan, threats))
                 .frame_when_inactive(true)
                 .min_size(egui::vec2(ui.available_width(), 24.0));
@@ -284,11 +293,16 @@ impl BattleUi {
                 option = option.right_text(advice);
             }
             if ui.add(option).clicked() {
-                (id, count) = (plan.munition.id.clone(), plan.count);
+                choice = plan.clone();
             }
         }
 
-        let store = |id: &str| -> u32 {
+        let store = |plan: &Plan| -> u32 {
+            let id = &plan.munition.id;
+            if plan.by_air {
+                let helicopters = scene.fleet.helicopters_of(request.group);
+                return helicopters.map(|helicopter| helicopter.rounds(id)).sum();
+            }
             let members = group.members.iter();
             members
                 .map(|&ship| scene.fleet.ships[ship].equipment.rounds(id))
@@ -296,44 +310,39 @@ impl BattleUi {
         };
         ui.horizontal(|ui| {
             ui.weak("Or exactly");
-            let most = store(&id).max(1);
-            count = count.clamp(1, most);
-            ui.add(DragValue::new(&mut count).range(1..=most).speed(0.1));
-            let plan = request.options.iter().find(|plan| plan.munition.id == id);
-            let name = plan.map_or("", |plan| &plan.munition.name);
+            let most = store(&choice).max(1);
+            choice.count = choice.count.clamp(1, most);
+            let count = DragValue::new(&mut choice.count).range(1..=most);
+            ui.add(count.speed(0.1));
             ComboBox::from_id_salt("munition")
-                .selected_text(name)
+                .selected_text(name_of(&choice))
                 .show_ui(ui, |ui| {
-                    let mut listed: Vec<&str> = Vec::new();
+                    let mut listed: Vec<&Plan> = Vec::new();
                     for plan in &request.options {
-                        let munition = &plan.munition;
-                        if listed.contains(&munition.id.as_str()) {
+                        if listed.iter().any(|known| same(known, plan)) {
                             continue;
                         }
-                        listed.push(&munition.id);
-                        let text = format!("{} ({} left)", munition.name, store(&munition.id));
-                        ui.selectable_value(&mut id, munition.id.clone(), text);
+                        listed.push(plan);
+                        let text = format!("{} ({} left)", name_of(plan), store(plan));
+                        if ui.selectable_label(same(plan, &choice), text).clicked() {
+                            choice.munition = plan.munition.clone();
+                            choice.by_air = plan.by_air;
+                        }
                     }
                 });
             if threats.is_some() {
                 ui.label("at each missile");
             }
         });
-        if (&id, count) != (&before.0, before.1) {
-            self.choices.insert(request.id, (id.clone(), count));
+        if !same(&choice, &before) || choice.count != before.count {
+            self.choices.insert(request.id, choice.clone());
         }
 
         ui.horizontal(|ui| {
             let width = REQUEST_WIDTH * 0.5 - 3.0;
-            if theme::main_button(ui, "Approve", theme::GO, width).clicked()
-                && let Some(plan) = request.options.iter().find(|p| p.munition.id == id)
-            {
-                let plan = Plan {
-                    munition: plan.munition.clone(),
-                    count,
-                };
+            if theme::main_button(ui, "Approve", theme::GO, width).clicked() {
                 let scene = &mut *scene;
-                let answer = scene.battle.approve(request.id, &plan, &mut scene.fleet);
+                let answer = scene.battle.approve(request.id, &choice, &mut scene.fleet);
                 if let Some(answer) = answer {
                     command.tell(answer);
                 }
@@ -341,6 +350,7 @@ impl BattleUi {
             let hint = match request.purpose {
                 Purpose::Attack { .. } => "Call off the attack",
                 Purpose::Defence { .. } => "Leave these missiles to CIWS",
+                Purpose::Aircraft { .. } => "Let it fly",
             };
             let decline = ui.add_sized([width, 30.0], egui::Button::new("Decline"));
             if decline.on_hover_text(hint).clicked() {
@@ -616,6 +626,21 @@ pub fn draw_marks(
         name(at, text, color);
     }
 
+    for (side, place, text) in flying_helicopters(scene) {
+        let color = if side == Side::Ally {
+            OWN_COLOR
+        } else {
+            ENEMY_COLOR
+        };
+        let Some(at) = view.to_screen(place + glam::Vec3::Y * 6.0) else {
+            continue;
+        };
+        let corners = [(0.0, 6.0), (6.0, -5.0), (-6.0, -5.0)];
+        let corners = corners.map(|(x, y)| at + egui::vec2(x, y)).to_vec();
+        painter.add(egui::Shape::closed_line(corners, Stroke::new(1.5, color)));
+        name(at, text, color);
+    }
+
     for missile in &scene.battle.projectiles.flying {
         let coming = missile.side == Side::Enemy && missile.is_attack();
         if coming
@@ -625,6 +650,26 @@ pub fn draw_marks(
             painter.circle_stroke(at, 8.0, Stroke::new(1.5, WARNING));
         }
     }
+}
+
+/// The helicopters in the air that the player may see: whose they are, where,
+/// and what to write next to them.
+pub fn flying_helicopters(scene: &Scene) -> Vec<(Side, glam::Vec3, String)> {
+    let flying = scene.battle.projectiles.flying.iter();
+    let flying = flying
+        .filter(|flying| flying.is_aircraft())
+        .filter(|flying| {
+            flying.side == Side::Ally || !scene.has_fog() || flying.is_noticed_by(Side::Ally)
+        });
+    flying
+        .map(|flying| {
+            let text = match flying.side {
+                Side::Ally => flying.munition.name.clone(),
+                _ => "Enemy helicopter".into(),
+            };
+            (flying.side, flying.position, text)
+        })
+        .collect()
 }
 
 /// For lists: how far, which way and how well it is known.
@@ -869,14 +914,21 @@ fn describe_way(way: Vec2) -> String {
 }
 
 fn describe_plan(plan: &Plan, threats: Option<u32>) -> String {
-    let Plan { munition, count } = plan;
+    let (name, count) = (name_of(plan), plan.count);
     match threats {
         Some(threats) => format!(
-            "{count} {} at each missile, {} in total",
-            munition.name,
+            "{count} {name} at each missile, {} in total",
             count * threats
         ),
-        None => format!("{count} {}", munition.name),
+        None => format!("{count} {name}"),
+    }
+}
+
+fn name_of(plan: &Plan) -> String {
+    let name = &plan.munition.name;
+    match plan.by_air {
+        true => format!("{name} by helicopter"),
+        false => name.clone(),
     }
 }
 

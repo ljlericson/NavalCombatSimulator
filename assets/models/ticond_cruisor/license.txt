@@ -1,0 +1,11 @@
+Model Information:
+* title:	US+CG-52+ Bunker+ Hill
+* source:	https://sketchfab.com/3d-models/uscg-52-bunker-hill-4e2846e8ed754e29929d116f005bee1d
+* author:	ammar_ssr (https://sketchfab.com/ammar_ssr)
+
+Model License:
+* license type:	CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
+* requirements:	Author must be credited. Commercial use is allowed.
+
+If you use this 3D model in your project be sure to copy paste this credit wherever you share it:
+This work is based on "US+CG-52+ Bunker+ Hill" (https://sketchfab.com/3d-models/uscg-52-bunker-hill-4e2846e8ed754e29929d116f005bee1d) by ammar_ssr (https://sketchfab.com/ammar_ssr) licensed under CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)

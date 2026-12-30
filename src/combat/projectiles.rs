@@ -21,6 +21,7 @@ const BOOST: f32 = 1.2;
 /// anti-ship missiles fly on with a small jet engine, and interceptors coast.
 const BOOSTER: f32 = 5.0;
 const INTERCEPTOR_BOOSTER: f32 = 9.0;
+const POINT_DEFENCE_BOOSTER: f32 = 3.0;
 /// Metres that a missile keeps above land.
 const TERRAIN_CLEARANCE: f32 = 40.0;
 /// Metres that a missile flies on after it passed a decoy.
@@ -54,6 +55,10 @@ pub enum Target {
     },
     /// The id of another projectile.
     Missile(u32),
+    /// Chaff or a flare that it took for the helicopter it was chasing.
+    Decoy(Vec3),
+    /// None: this is a helicopter, which flies by itself.
+    Nothing,
 }
 
 pub struct Projectile {
@@ -108,6 +113,8 @@ pub enum Impact {
     },
     /// A missile of this side was shot down.
     ShotDown { side: Side },
+    /// The helicopter with this id was hit.
+    Aircraft { id: u32, side: Side },
 }
 
 impl Projectile {
@@ -126,8 +133,18 @@ impl Projectile {
     pub fn prey(&self) -> Option<usize> {
         match self.target {
             Target::Ship { locked, .. } => locked,
-            Target::Missile(_) => None,
+            Target::Missile(_) | Target::Decoy(_) | Target::Nothing => None,
         }
+    }
+
+    /// Is it a helicopter that others can shoot at?
+    pub fn is_aircraft(&self) -> bool {
+        self.munition.role == Role::Aircraft
+    }
+
+    /// A helicopter that hangs still over the sea, with its sonar in the water.
+    pub fn is_hovering(&self) -> bool {
+        self.is_aircraft() && self.velocity.length() < 4.0 && self.position.y < 40.0
     }
 
     pub fn is_torpedo(&self) -> bool {
@@ -158,6 +175,17 @@ impl Projectile {
         };
     }
 
+    /// Go after chaff or a flare instead of the helicopter.
+    pub fn distract(&mut self, decoy: Vec3) {
+        self.lured = true;
+        self.target = Target::Decoy(decoy);
+    }
+
+    /// Whatever it was going to do, it won't hit.
+    pub fn spoil(&mut self) {
+        self.will_miss = true;
+    }
+
     /// Can its seeker see a ship from here, as far as chaff is concerned?
     fn sees_through(&self, decoys: &Decoys, from: Vec2, to: Vec2) -> bool {
         match self.munition.seeker {
@@ -176,8 +204,9 @@ impl Projectile {
     /// Is its booster still burning?
     pub fn is_boosting(&self) -> bool {
         match self.munition.role {
-            Role::Torpedo => false,
+            Role::Torpedo | Role::Aircraft => false,
             Role::Interceptor => self.age < INTERCEPTOR_BOOSTER,
+            Role::PointDefence => self.age < POINT_DEFENCE_BOOSTER,
             _ => self.age < BOOSTER,
         }
     }
@@ -240,6 +269,49 @@ impl Projectiles {
         });
     }
 
+    /// Show others where a helicopter is, so that they can notice it and shoot at
+    /// it. `flight` is the number it had until now, and `place` where it is and
+    /// how fast it moves, if it is in the air. Returns its number.
+    pub fn follow(
+        &mut self,
+        flight: Option<u32>,
+        place: Option<(Vec3, Vec3)>,
+        side: Side,
+        by: usize,
+        munition: &Rc<Munition>,
+    ) -> Option<u32> {
+        let Some((position, velocity)) = place else {
+            self.flying.retain(|p| Some(p.id) != flight);
+            return None;
+        };
+        let known = self.flying.iter_mut().find(|p| Some(p.id) == flight);
+        if let Some(projectile) = known {
+            (projectile.position, projectile.velocity) = (position, velocity);
+            projectile.by = by;
+            return flight;
+        }
+        self.last_id += 1;
+        self.flying.push(Projectile {
+            id: self.last_id,
+            side,
+            by,
+            munition: munition.clone(),
+            position,
+            velocity,
+            target: Target::Nothing,
+            wire: None,
+            age: 0.0,
+            flown: 0.0,
+            passed: None,
+            will_miss: false,
+            lured: false,
+            noticed: [f32::MAX; 2],
+            next_puff: 0.0,
+            trail: position,
+        });
+        Some(self.last_id)
+    }
+
     pub fn fire_shell(
         &mut self,
         side: Side,
@@ -264,7 +336,10 @@ impl Projectiles {
     /// Interceptors that a ship is guiding right now.
     pub fn guided_by(&self, ship: usize) -> u32 {
         let guided = self.flying.iter();
-        let guided = guided.filter(|p| p.by == ship && matches!(p.target, Target::Missile(_)));
+        let guided = guided.filter(|p| {
+            let is_guided = p.munition.role == Role::Interceptor;
+            p.by == ship && is_guided && matches!(p.target, Target::Missile(_))
+        });
         guided.count() as u32
     }
 
@@ -306,6 +381,10 @@ impl Projectiles {
             .iter()
             .map(|p| (p.id, p.position, p.velocity))
             .collect();
+        // Interceptors need the radar of a ship that still sees the helicopter.
+        let hidden = self.flying.iter();
+        let hidden = hidden.filter(|p| p.is_aircraft() && !p.is_noticed_by(p.side.other()));
+        let hidden: Vec<u32> = hidden.map(|p| p.id).collect();
         let mut shot_down = Vec::new();
         self.flying.retain_mut(|projectile| {
             projectile.age += dt;
@@ -313,6 +392,8 @@ impl Projectiles {
                 Target::Missile(id) => {
                     let target = others.iter().find(|other| other.0 == id);
                     let target = target.filter(|_| !shot_down.contains(&id));
+                    let is_guided = projectile.munition.role == Role::Interceptor;
+                    let target = target.filter(|_| !(is_guided && hidden.contains(&id)));
                     match projectile.chase(dt, target, effects) {
                         Chase::Flying => true,
                         Chase::Reached => {
@@ -328,6 +409,16 @@ impl Projectiles {
                         }
                     }
                 }
+                Target::Decoy(place) => {
+                    let decoy = (0, place, Vec3::ZERO);
+                    let chase = projectile.chase(dt, Some(&decoy), effects);
+                    let keep = matches!(chase, Chase::Flying);
+                    if !keep {
+                        effects.explosion(projectile.position, 6.0);
+                    }
+                    keep
+                }
+                Target::Nothing => true,
                 Target::Ship { aim, .. } => {
                     if projectile.munition.role == Role::AntiSubmarine
                         && projectile.age > BOOST
@@ -343,8 +434,7 @@ impl Projectiles {
         self.flying.retain(|projectile| {
             let hit = shot_down.contains(&projectile.id);
             if hit {
-                let side = projectile.side;
-                impacts.push(Impact::ShotDown { side });
+                impacts.push(projectile.stopped());
             }
             !hit
         });
@@ -369,11 +459,7 @@ impl Projectiles {
         random: &mut Random,
     ) -> Vec<Impact> {
         let mut impacts = Vec::new();
-        if self
-            .flying
-            .iter()
-            .all(|p| p.munition.role != Role::AntiShip)
-        {
+        if self.flying.iter().all(|p| !p.is_target_for_ciws()) {
             return impacts;
         }
         for index in 0..fleet.ships.len() {
@@ -391,18 +477,35 @@ impl Projectiles {
                     continue;
                 }
                 let from = place + rotation * on_ship(mount.position);
-                let Some((munition, rounds)) = mount.load.first_mut() else {
+                let Some((munition, rounds)) = mount.load.first() else {
                     continue;
                 };
-                let range = munition.range;
                 if *rounds == 0 {
+                    continue;
+                }
+                let munition = munition.clone();
+                let range = munition.range;
+                let fires_missiles = munition.role == Role::PointDefence;
+                if fires_missiles && mount.cooldown > 0.0 {
                     continue;
                 }
                 let target = self
                     .flying
                     .iter()
-                    .filter(|p| p.side != side && p.munition.role == Role::AntiShip)
+                    .filter(|p| p.side != side && p.is_target_for_ciws())
                     .filter(|p| p.position.distance(from) < range)
+                    // Missiles are few, so one at a time has to do.
+                    .filter(|p| {
+                        let chased = |other: &Projectile| {
+                            let by_us = other.by == index && other.munition.id == munition.id;
+                            by_us && matches!(other.target, Target::Missile(id) if id == p.id)
+                        };
+                        let in_reach = p.position.distance(from) > munition.min_range;
+                        !fires_missiles
+                            || (in_reach
+                                && p.is_noticed_by(side)
+                                && !self.flying.iter().any(chased))
+                    })
                     .min_by(|a, b| {
                         let distance = |p: &Projectile| p.position.distance_squared(from);
                         distance(a).total_cmp(&distance(b))
@@ -415,6 +518,15 @@ impl Projectiles {
                 if !covered {
                     continue;
                 }
+                if fires_missiles {
+                    if mount.fire(&munition.id) {
+                        let target = Target::Missile(target.id);
+                        let direction = way.normalize_or(Vec3::Y).with_y(0.35);
+                        effects.launch(from, direction);
+                        self.launch(side, index, munition, from, direction, target, random);
+                    }
+                    continue;
+                }
                 // The rate is far higher than the number of time steps.
                 let used = (dt / mount.interval).round().max(1.0) as u32;
                 mount.load[0].1 = mount.load[0].1.saturating_sub(used);
@@ -422,7 +534,7 @@ impl Projectiles {
                 if random.chance(mount.stopping_power * dt) {
                     let id = target.id;
                     effects.explosion(target.position, 14.0);
-                    impacts.push(Impact::ShotDown { side: target.side });
+                    impacts.push(target.stopped());
                     self.flying.retain(|p| p.id != id);
                 }
             }
@@ -438,9 +550,26 @@ enum Chase {
 }
 
 impl Projectile {
+    fn is_target_for_ciws(&self) -> bool {
+        matches!(self.munition.role, Role::AntiShip | Role::Aircraft)
+    }
+
+    /// What it means that this was hit in the air.
+    fn stopped(&self) -> Impact {
+        let (id, side) = (self.id, self.side);
+        match self.is_aircraft() {
+            true => Impact::Aircraft { id, side },
+            false => Impact::ShotDown { side },
+        }
+    }
+
     fn speed_now(&self) -> f32 {
-        // Missiles need a few seconds to get going.
-        let acceleration = self.munition.speed / 4.0;
+        // Missiles need a few seconds to get going, small ones less.
+        let time = match self.munition.role {
+            Role::PointDefence => 1.5,
+            _ => 4.0,
+        };
+        let acceleration = self.munition.speed / time;
         (35.0 + acceleration * self.age).min(self.munition.speed)
     }
 
@@ -455,7 +584,7 @@ impl Projectile {
     fn smoke(&mut self, dt: f32, effects: &mut Effects) {
         let engine = if self.is_boosting() {
             Engine::Booster
-        } else if self.munition.role == Role::Interceptor {
+        } else if matches!(self.target, Target::Missile(_) | Target::Decoy(_)) {
             Engine::None
         } else {
             Engine::Jet
@@ -486,13 +615,18 @@ impl Projectile {
         }
         let way = *position - self.position;
         let closing = (*velocity - self.velocity).length();
-        if self.age > BOOST && way.length() < (closing * dt * 1.5).max(20.0) {
+        // Those of the last line of defence leave their launcher at an angle.
+        let boost = match self.munition.role {
+            Role::PointDefence => 0.2,
+            _ => BOOST,
+        };
+        if self.age > boost && way.length() < (closing * dt * 1.5).max(20.0) {
             self.position = *position;
             return Chase::Reached;
         }
         let time = way.length() / closing.max(100.0);
-        let wanted = if self.age < BOOST {
-            Vec3::Y
+        let wanted = if self.age < boost {
+            self.velocity.with_y(self.velocity.y.max(20.0))
         } else {
             let lead = way + *velocity * time;
             // Don't fly into the sea on the way to a low target.

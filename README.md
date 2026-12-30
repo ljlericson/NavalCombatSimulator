@@ -14,7 +14,8 @@ want to make.
 - **You are the commander.** Give orders to naval groups with the
   mouse. Ships keep formation and find their own way around land and each other.
 - **Ships ask before they fire.** They suggest weapons and numbers; you approve,
-  change or decline. Only the close-in guns (CIWS), chaff and flares act alone.
+  change or decline. Only the close-in weapons (CIWS), chaff and flares act alone. Some
+  ships have guns for this, the Type 054A has small missiles that reach further.
 - **Missile warnings.** An alarm sounds and a banner shows what is coming. You choose
   whether the group prepares an intercept or waits; only then does it ask to fire.
 - **A shipping lane to defend.** Cargo ships report their positions all the time, for
@@ -26,8 +27,14 @@ want to make.
 - **Hunting them.** Slow down to listen, tow a sonar that hears far more but limits your
   speed, or send out a ping that everybody hears. Then ask for ASROC rockets, which drop
   a torpedo on top of the submarine.
+- **Helicopters.** Ships with a flight deck can take a Seahawk along, for extra points.
+  Send it on patrol: it dips a sonar into the water to find submarines, and its radar sees
+  over the horizon and behind hills. It drops torpedoes on submarines or fires missiles at
+  ships, once you approve. It has to come back for fuel and weapons. It can be shot down,
+  but it dives, dodges and releases chaff and flares when a missile comes at it.
 - **Groups on automatic.** With many groups to look after, let some of them defend
-  themselves: they shoot down missiles, run from torpedoes and suggest targets. They
+  themselves: they shoot down missiles, run from torpedoes, send
+  their helicopters on patrol and suggest targets. They
   still need your permission to attack.
 - **Chaff.** Ships fire decoys at missiles that got through. Chaff rockets hang a
   screen that radar can't see through, so that a group can break off.
@@ -43,7 +50,9 @@ want to make.
 - **Damage that matters.** Ships burn, flood, lose equipment, list and sink.
 - **Water that reacts.** Waves move the ships, hulls push the water aside and leave a
   wake, and explosions throw it up and send out rings.
-- **Real terrain** from elevation data, and volumetric clouds.
+- **Real terrain** from elevation data, up to 100 km across, and volumetric clouds. Fight
+  in Cook Strait, the Hauraki Gulf, Wellington harbour or between the mountains of Milford
+  Sound.
 - **Music that follows the battle.** It is calm while nothing is going on, tense once
   enemies are found, and hectic while missiles are in the air.
 - **A level editor** inside the game, with these game modes: fleet action, assault,
@@ -64,6 +73,11 @@ want to make.
 |---|---|
 | ![A frigate runs from torpedoes and asks to fire rockets at the submarine](docs/torpedo.jpg) | ![A submarine at periscope depth, seen from below the surface](docs/submarine.jpg) |
 | A group on automatic runs from torpedoes, and asks to fire back | At periscope depth |
+
+| | |
+|---|---|
+| ![A Seahawk hovers low above the sea](docs/helicopter.jpg) | ![A frigate between the steep mountains of Milford Sound](docs/milford.jpg) |
+| A Seahawk listens for submarines | Milford Sound |
 
 ![The tactical map of the attack on Wellington harbour](docs/map.jpg)
 
@@ -91,6 +105,10 @@ skips all of that.
 | `levels/submarine_hunt.json` | Bring a convoy through waters where enemy submarines are waiting. |
 | `levels/wolfpack.json` | Two submarines against a heavily guarded convoy. |
 | `levels/shipping_lane.json` | Protect eight cargo ships from raiders that look like fishing boats. |
+| `levels/cook_strait_crossing.json` | Bring supply ships through Cook Strait, on a map 96 km across. |
+| `levels/cook_strait_narrows.json` | Keep control of the narrowest part of Cook Strait. |
+| `levels/milford_sound.json` | Find the ships that hide between the mountains of Fiordland. |
+| `levels/hauraki_gulf.json` | Protect the shipping lanes to Auckland from raiders. |
 | `levels/wellington_assault.json` | Take Wellington harbour from its defenders. |
 | `levels/wellington_defence.json` | Hold the harbour against a larger force. |
 | `levels/escort_convoy.json` | Bring three supply ships across 70 km of open sea. |
@@ -110,6 +128,7 @@ skips all of that.
 | M | The map on the whole screen, and back |
 | Drag, scroll on the map | Look around and zoom |
 | Right click on the map | Send the selected group there; with Shift, after its other orders |
+| Patrol..., then click on the map or the sea | Send the group's helicopters there; Recall brings them back. Both also break off an attack |
 | Space | Stop and start the clock |
 | Esc | Cancel, close the map or deselect; if there is nothing to cancel, the pause menu |
 | F1 | Level editor |
@@ -121,6 +140,8 @@ Everything is JSON, and mistakes are reported in the editor.
 - `assets/weapons.json`: missiles, guns, launchers and their performance
 - `assets/ships/<name>/ship.json`: a glTF model, its size, radar, sonar, weapons and
   loadouts
+- `assets/aircraft/<name>/aircraft.json`: helicopters, with their rotors, radar, dipping
+  sonar, loads, `decoys` (chaff and flares) and price
 - `levels/`: levels, easiest to make in the editor. A group can start with `"automatic"`,
   `"towing"` (both `true` or `false`) and `"depth"` (`"surface"`, `"periscope"` or `"deep"`)
 - `assets/audio/`: the music, which isn't included yet; without it the game only has
@@ -153,6 +174,25 @@ For submarine warfare, a `ship.json` can have:
   and takes `deploy_time` seconds to let out.
 - `dive`: the two depths of a submarine in metres, for ships of the class `submarine`
 
+Other optional parts of a `ship.json`:
+
+```json
+"paint": [0.4, 0.42, 0.44],
+"flight_deck": [0, 4.1, -55.4]
+```
+
+- `paint`: a colour for models that come without one
+- `flight_deck`: where a helicopter stands, in metres to starboard, up and forward of the
+  middle of the ship. Only ships with this can take one along.
+
+In a level, a ship gets its helicopter with
+`"helicopter": { "aircraft": "seahawk", "loadout": "Strike" }`; without `loadout` it carries
+the usual load. A group can start with the orders `"patrol 5000 -8000"` (metres east and
+south of the middle of the map) and `"recall helicopters"`.
+
+In `assets/weapons.json`, missiles with the role `point_defence` are for CIWS, and are fired
+without asking. `length` is how long a missile is in metres.
+
 To make land from a greyscale picture, press **Import a height map...** under Land in
 the level editor. Land anywhere on Earth can also be downloaded by its latitude,
 longitude and size in kilometres:
@@ -161,12 +201,27 @@ longitude and size in kilometres:
 cargo run --release -- import-terrain "Gibraltar" 36.0 -5.5 40
 ```
 
+The land can be up to 100 km across. The depth of the sea is only known roughly, so close to
+the coast it is made up. Two more numbers change that: the least depth in metres and how
+steeply the shore goes down, for example `250 0.3` for a fiord.
+
 ## Status
 
-Work in progress. There are four warships: the Arleigh Burke destroyer, the Type 26 and
-Type 054A frigates, and a submarine. Their weapons and sonars are estimates. The real
-Columbia class carries ballistic missiles; here it is armed as an attack submarine.
-Planned: more ships, aircraft, and a small local language model that plans for the enemy.
+Work in progress. These are the warships:
+
+| | Points | Helicopter | CIWS |
+|---|---|---|---|
+| Ticonderoga cruiser | 14 | yes | guns |
+| Arleigh Burke destroyer | 10 | | guns |
+| Hobart destroyer | 8 | yes | guns |
+| Type 26 frigate | 7 | yes | guns |
+| Type 054A frigate | 5 | | missiles |
+| Columbia submarine | 10 | | |
+
+A helicopter costs 2 points. The weapons and sonars are estimates. The real Columbia
+class carries ballistic missiles; here it is armed as an attack submarine.
+Planned: more ships and aircraft, carriers, and a small local language model that plans
+for the enemy.
 
 Run the tests with `cargo test`.
 
@@ -181,6 +236,16 @@ Run the tests with `cargo test`.
 - Frigate models: ["Type-054A Class Frigate"](https://sketchfab.com/3d-models/type-054a-class-frigate-948cca64a5274644a35e4600e023d61d)
   and ["Komodo class Frigate"](https://sketchfab.com/3d-models/komodo-class-frigate-8b0eb13533cb489a9eb5e359a001a52c)
   (used as the Type 26) by Muhamad Mirza Arrafi, licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Destroyer and cruiser models: ["Hobart Destroyer"](https://sketchfab.com/3d-models/hobart-destroyer-f6064a6265ac45c2b6e4cbb87b4c4bdf)
+  and ["US+CG-52+ Bunker+ Hill"](https://sketchfab.com/3d-models/uscg-52-bunker-hill-4e2846e8ed754e29929d116f005bee1d)
+  by [ammar_ssr](https://sketchfab.com/ammar_ssr), licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Helicopter model: ["SH-60B Seahawk Helicopter"](https://sketchfab.com/3d-models/sh-60b-seahawk-helicopter-558373489bc145e292342efbe4b982ed)
+  by Muhamad Mirza Arrafi, licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Missile model: ["Kh-38MT air-to-ground missile"](https://sketchfab.com/3d-models/kh-38mt-air-to-ground-missile-559e695e8ade454eb575745cc1213ab9)
+  by [Jeyhun1985](https://sketchfab.com/Jeyhun1985), licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
 - Supply ship model: ["Container Ship"](https://sketchfab.com/3d-models/container-ship-aaa41cca946b4a08bc08cf692b7757be)
   by [RM02](https://sketchfab.com/RM02), licensed under

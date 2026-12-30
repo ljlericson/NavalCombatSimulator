@@ -6,6 +6,7 @@
 use glam::Vec2;
 
 use crate::combat::fire_control::{self, FireControl, Purpose};
+use crate::combat::helicopters;
 use crate::combat::projectiles::{Projectile, Projectiles, Target};
 use crate::combat::sensors::{self, Contact, Picture};
 use crate::combat::weapons::Role;
@@ -31,6 +32,8 @@ pub struct Watch {
     next_look: f32,
     /// Contacts that were proposed to the player, and when.
     proposed: Vec<(Side, u32, f32)>,
+    /// Where groups sent their helicopters by themselves.
+    patrols: Vec<(usize, Vec2)>,
 }
 
 impl Watch {
@@ -67,6 +70,24 @@ impl Watch {
         }
         if self.time >= self.next_look {
             self.next_look = self.time + LOOK;
+            for group in 0..fleet.groups.len() {
+                let state = &fleet.groups[group];
+                if !state.automatic || state.grounded {
+                    continue;
+                }
+                // Where the commander sent them, they stay.
+                let own = self.patrols.iter().find(|(known, _)| *known == group);
+                if state.patrol.is_some() && state.patrol != own.map(|(_, place)| *place) {
+                    continue;
+                }
+                let picture = &pictures[state.side as usize];
+                if let Some(place) = helicopters::suggest_patrol(fleet, group, picture) {
+                    let position = place.to_array();
+                    self.patrols.retain(|(known, _)| *known != group);
+                    self.patrols.push((group, place));
+                    fleet.give(group, Order::Patrol { position }, When::Now);
+                }
+            }
             self.proposed.retain(|(.., at)| self.time - at < PATIENCE);
             for group in 0..fleet.groups.len() {
                 self.propose_target(group, fleet, pictures, projectiles);

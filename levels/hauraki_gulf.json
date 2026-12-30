@@ -1,0 +1,382 @@
+{
+  "name": "Hauraki Gulf",
+  "sea_state": 2,
+  "weather": {
+    "cloud_coverage": 0.3,
+    "cloud_base": 1400,
+    "visibility_km": 32,
+    "sun_heading": 50,
+    "sun_elevation": 38
+  },
+  "ships": [
+    {
+      "ship": "hobart",
+      "position": [
+        -6000,
+        2000
+      ],
+      "heading": 20,
+      "group": "Alpha",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        -16000,
+        -14000
+      ],
+      "heading": 20,
+      "group": "Bravo",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -18553,
+        11900
+      ],
+      "heading": 25,
+      "group": "Outbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -15605,
+        5551
+      ],
+      "heading": 25,
+      "group": "Outbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -12657,
+        -798
+      ],
+      "heading": 25,
+      "group": "Outbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -9710,
+        -7147
+      ],
+      "heading": 25,
+      "group": "Outbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -5550,
+        -11831
+      ],
+      "heading": 205,
+      "group": "Inbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        -2603,
+        -18180
+      ],
+      "heading": 205,
+      "group": "Inbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        345,
+        -24529
+      ],
+      "heading": 205,
+      "group": "Inbound"
+    },
+    {
+      "ship": "container_ship",
+      "position": [
+        3293,
+        -30878
+      ],
+      "heading": 205,
+      "group": "Inbound"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -993,
+        -5279
+      ],
+      "heading": 240,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -3840,
+        -30130
+      ],
+      "heading": 40,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -10718,
+        -13273
+      ],
+      "heading": 40,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -19202,
+        -5028
+      ],
+      "heading": 50,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -507,
+        -1768
+      ],
+      "heading": 130,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -12963,
+        -20372
+      ],
+      "heading": 150,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -22254,
+        170
+      ],
+      "heading": 0,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        4487,
+        -25769
+      ],
+      "heading": 230,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        10514,
+        -30788
+      ],
+      "heading": 230,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -8113,
+        16964
+      ],
+      "heading": 290,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -24791,
+        3212
+      ],
+      "heading": 80,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -2785,
+        7885
+      ],
+      "heading": 300,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        15373,
+        -28211
+      ],
+      "heading": 80,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -9491,
+        8657
+      ],
+      "heading": 240,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        9417,
+        -19163
+      ],
+      "heading": 110,
+      "group": "Fishing fleet"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -24118,
+        8680
+      ],
+      "heading": 90,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        6179,
+        -20983
+      ],
+      "heading": 190,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat_2",
+      "position": [
+        -14119,
+        -14142
+      ],
+      "heading": 140,
+      "group": "Raiders",
+      "loadout": "Raider"
+    },
+    {
+      "ship": "fishing_boat",
+      "position": [
+        -6591,
+        -33472
+      ],
+      "heading": 150,
+      "group": "Raiders",
+      "loadout": "Raider"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "active",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "active",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Outbound",
+      "side": "ally",
+      "radar": "active",
+      "speed": 14,
+      "orders": [
+        "move to 6293 -41614"
+      ],
+      "role": "merchant"
+    },
+    {
+      "name": "Inbound",
+      "side": "ally",
+      "radar": "active",
+      "speed": 14,
+      "orders": [
+        "move to -18184 15379"
+      ],
+      "role": "merchant"
+    },
+    {
+      "name": "Fishing fleet",
+      "side": "neutral",
+      "radar": "active",
+      "speed": 8,
+      "orders": [],
+      "role": "fishing"
+    },
+    {
+      "name": "Raiders",
+      "side": "enemy",
+      "radar": "active",
+      "speed": 8,
+      "orders": [],
+      "role": "fishing"
+    }
+  ],
+  "battle": {
+    "briefing": "Eight cargo ships are on their way between Auckland and the open sea, through a gulf full of islands and fishing boats. Some of those boats are raiders with hidden guns and missiles. Anybody who gets within 3 km of a fishing boat finds out which kind it is, and your helicopters get there much faster than your ships. If you sink an innocent one, your mission is over.",
+    "zones": [],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "survive",
+          "minutes": 75
+        }
+      },
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 1.0
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.35,
+          "only": "cargo"
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "innocents",
+          "count": 1
+        }
+      }
+    ],
+    "intel": "rough"
+  },
+  "land": [
+    {
+      "terrain": "hauraki_gulf",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

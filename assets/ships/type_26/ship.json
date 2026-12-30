@@ -16,6 +16,11 @@
   "displacement": 6900,
   "class": "warship",
   "cost": 7,
+  "flight_deck": [
+    0,
+    4.1,
+    -57
+  ],
   "noise": 0.7,
   "radar": {
     "name": "Artisan 3D",

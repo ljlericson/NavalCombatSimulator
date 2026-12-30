@@ -9,7 +9,9 @@ use glam::Vec2;
 
 use crate::combat::random::Random;
 use crate::combat::scenario::{Intel, TaskForceDef};
-use crate::data::{Catalog, GroupDef, GroupRole, Level, ShipClass, ShipPlacement, Side, limits};
+use crate::data::{
+    Catalog, GroupDef, GroupRole, HelicopterDef, Level, ShipClass, ShipPlacement, Side, limits,
+};
 use crate::navigation::Seabed;
 use crate::orders::{Depth, RadarMode};
 
@@ -37,6 +39,7 @@ pub struct Pick {
     /// Its id in the catalog.
     pub ship: String,
     pub loadout: Option<String>,
+    pub helicopter: Option<HelicopterDef>,
 }
 
 /// What the player wants in each group, in the order of the level's groups.
@@ -127,6 +130,12 @@ fn cost_of(ship: &str, catalog: &Catalog) -> u32 {
     catalog.ships.get(ship).map_or(0, |ship| ship.cost)
 }
 
+/// A ship together with its helicopter.
+fn cost_with(ship: &str, helicopter: Option<&HelicopterDef>, catalog: &Catalog) -> u32 {
+    let aircraft = helicopter.and_then(|h| catalog.aircraft.get(&h.aircraft));
+    cost_of(ship, catalog) + aircraft.map_or(0, |aircraft| aircraft.cost)
+}
+
 /// The placements of a group's warships and submarines.
 fn members<'a>(
     level: &'a Level,
@@ -149,6 +158,7 @@ pub fn as_placed(level: &Level, catalog: &Catalog) -> Picks {
                 .map(|ship| Pick {
                     ship: ship.ship.clone(),
                     loadout: ship.loadout.clone(),
+                    helicopter: ship.helicopter.clone(),
                 })
                 .collect()
         })
@@ -157,7 +167,9 @@ pub fn as_placed(level: &Level, catalog: &Catalog) -> Picks {
 
 pub fn cost(picks: &Picks, catalog: &Catalog) -> u32 {
     let ships = picks.iter().flatten();
-    ships.map(|pick| cost_of(&pick.ship, catalog)).sum()
+    ships
+        .map(|pick| cost_with(&pick.ship, pick.helicopter.as_ref(), catalog))
+        .sum()
 }
 
 /// Points that the warships of a side in the level are worth.
@@ -165,7 +177,8 @@ pub fn worth(level: &Level, catalog: &Catalog, side: Side) -> u32 {
     (0..level.ships.len())
         .filter(|&ship| level.side_of(ship) == Some(side))
         .filter(|&ship| is_combatant(&level.ships[ship], catalog))
-        .map(|ship| cost_of(&level.ships[ship].ship, catalog))
+        .map(|ship| &level.ships[ship])
+        .map(|ship| cost_with(&ship.ship, ship.helicopter.as_ref(), catalog))
         .sum()
 }
 
@@ -297,6 +310,26 @@ pub fn draw_enemy(
         picks.entry(group).or_default().push(Pick {
             ship: id.clone(),
             loadout: loadout.map(|i| ship.loadouts[i].name.clone()),
+            helicopter: None,
+        });
+    }
+    // Helicopters for what is left.
+    for pick in picks.values_mut().flatten() {
+        let has_deck = catalog.ships[&pick.ship].flight_deck.is_some();
+        let affordable: Vec<_> = catalog
+            .aircraft
+            .iter()
+            .filter(|(_, aircraft)| has_deck && aircraft.cost <= left)
+            .collect();
+        if affordable.is_empty() {
+            continue;
+        }
+        let (id, aircraft) = affordable[choose(&mut random, affordable.len())];
+        left -= aircraft.cost;
+        let loadout = choose(&mut random, aircraft.loadouts.len() + 1).checked_sub(1);
+        pick.helicopter = Some(HelicopterDef {
+            aircraft: id.clone(),
+            loadout: loadout.map(|i| aircraft.loadouts[i].name.clone()),
         });
     }
     for (group, picks) in picks {
@@ -377,6 +410,7 @@ fn station(
             position,
             heading,
             loadout: pick.loadout.clone(),
+            helicopter: pick.helicopter.clone(),
             group: Some(group.into()),
         });
     }
@@ -538,6 +572,9 @@ fn list(ships: &[&ShipPlacement], catalog: &Catalog, loadouts: bool) -> String {
         };
         if let Some(loadout) = ship.loadout.as_ref().filter(|_| loadouts) {
             name += &format!(" ({})", loadout.to_lowercase());
+        }
+        if ship.helicopter.is_some() && loadouts {
+            name += " with helicopter";
         }
         *counts.entry(name).or_default() += 1;
     }

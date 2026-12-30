@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use anyhow::ensure;
+use anyhow::{Context, ensure};
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
@@ -45,6 +45,10 @@ struct Mesh {
 
 /// The coarse version of a model has this many cells along its longest side.
 const COARSE_CELLS: f32 = 160.0;
+/// The same for the one between that and all of it. Only models with more
+/// triangles than this get one.
+const MEDIUM_CELLS: f32 = 800.0;
+const MEDIUM_TRIANGLES: usize = 150_000;
 /// Pixels below which nobody sees whether a cell has any detail.
 const CELL_PIXELS: f32 = 1.2;
 /// Models smaller than this many pixels aren't drawn.
@@ -55,12 +59,15 @@ const SMALLEST: f32 = 0.7;
 pub enum Detail {
     Hidden,
     Coarse,
+    Medium,
     Fine,
 }
 
 pub struct Model {
     meshes: Vec<Mesh>,
     coarse: Vec<Mesh>,
+    /// Empty if all of it is cheap enough to draw.
+    medium: Vec<Mesh>,
     /// A sphere around all of it.
     center: Vec3,
     radius: f32,
@@ -68,16 +75,24 @@ pub struct Model {
 }
 
 impl Model {
-    /// Load OBJ, FBX, glTF, GLB, STL or PLY, chosen by file extension.
+    /// Load OBJ, FBX, glTF, GLB, STL or PLY, chosen by file extension. `paint` is
+    /// multiplied with the colours. Everything between one of the pairs of corners
+    /// becomes a model of its own; the first model is what is left.
     pub fn load(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         material_layout: &wgpu::BindGroupLayout,
         path: &Path,
-    ) -> anyhow::Result<Self> {
-        let data = loaders::load(path)?;
-
-        let materials = data
+        paint: [f32; 3],
+        parts: &[[Vec3; 2]],
+    ) -> anyhow::Result<Vec<Self>> {
+        let mut data = loaders::load(path)?;
+        for vertex in data.meshes.iter_mut().flat_map(|mesh| &mut mesh.vertices) {
+            for (color, paint) in vertex.color.iter_mut().zip(paint) {
+                *color *= paint;
+            }
+        }
+        let materials: Vec<wgpu::BindGroup> = data
             .materials
             .iter()
             .map(|material| {
@@ -97,7 +112,24 @@ impl Model {
                 )
             })
             .collect();
+        let parts: Vec<_> = parts
+            .iter()
+            .map(|[from, to]| data.take(*from, *to))
+            .collect();
+        std::iter::once(data.meshes)
+            .chain(parts)
+            .map(|meshes| {
+                Self::upload(device, &meshes, materials.clone())
+                    .with_context(|| path.display().to_string())
+            })
+            .collect()
+    }
 
+    fn upload(
+        device: &wgpu::Device,
+        data: &[MeshData],
+        materials: Vec<wgpu::BindGroup>,
+    ) -> anyhow::Result<Self> {
         let upload = |mesh: &MeshData| {
             (!mesh.indices.is_empty()).then(|| Mesh {
                 vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -114,24 +146,27 @@ impl Model {
                 material: mesh.material,
             })
         };
-        let meshes: Vec<Mesh> = data.meshes.iter().filter_map(upload).collect();
+        let meshes: Vec<Mesh> = data.iter().filter_map(upload).collect();
+        ensure!(!meshes.is_empty(), "there are no triangles");
 
-        ensure!(
-            !meshes.is_empty(),
-            "{} contains no triangles",
-            path.display()
-        );
-
-        let corners = data.meshes.iter().flat_map(|mesh| &mesh.vertices);
+        let corners = data.iter().flat_map(|mesh| &mesh.vertices);
         let corners = corners.map(|vertex| Vec3::from(vertex.position));
         let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
             (low.min(corner), high.max(corner))
         });
-        let cell = (high - low).max_element().max(1e-3) / COARSE_CELLS;
-        let coarse = data.meshes.iter().map(|mesh| mesh.simplified(cell));
+        let longest = (high - low).max_element().max(1e-3);
+        let simplified = |cells: f32| -> Vec<Mesh> {
+            let meshes = data.iter().map(|mesh| mesh.simplified(longest / cells));
+            meshes.filter_map(|mesh| upload(&mesh)).collect()
+        };
+        let triangles: usize = data.iter().map(|m| m.indices.len() / 3).sum();
+        let is_heavy = triangles > MEDIUM_TRIANGLES;
         Ok(Self {
+            coarse: simplified(COARSE_CELLS),
+            medium: is_heavy
+                .then(|| simplified(MEDIUM_CELLS))
+                .unwrap_or_default(),
             meshes,
-            coarse: coarse.filter_map(|mesh| upload(&mesh)).collect(),
             center: (low + high) * 0.5,
             radius: (high - low).length() * 0.5,
             materials,
@@ -144,6 +179,7 @@ impl Model {
         Self {
             meshes: Vec::new(),
             coarse: Vec::new(),
+            medium: Vec::new(),
             center: Vec3::ZERO,
             radius: 1.0,
             materials: Vec::new(),
@@ -176,6 +212,8 @@ impl Model {
             Detail::Hidden
         } else if radius * 2.0 / COARSE_CELLS * pixels < CELL_PIXELS {
             Detail::Coarse
+        } else if !self.medium.is_empty() && radius * 2.0 / MEDIUM_CELLS * pixels < CELL_PIXELS {
+            Detail::Medium
         } else {
             Detail::Fine
         }
@@ -187,6 +225,7 @@ impl Model {
         let meshes = match detail {
             Detail::Hidden => return,
             Detail::Coarse => &self.coarse,
+            Detail::Medium => &self.medium,
             Detail::Fine => &self.meshes,
         };
         for mesh in meshes {

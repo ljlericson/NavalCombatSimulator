@@ -9,6 +9,7 @@
 use glam::Vec2;
 
 use crate::combat::fire_control::{self, Answer, FireControl, Plan, Purpose, Request, available};
+use crate::combat::helicopters;
 use crate::combat::projectiles::{Projectiles, Target};
 use crate::combat::random::Random;
 use crate::combat::scenario::{Goal, Scenario};
@@ -196,6 +197,10 @@ impl Commander {
             self.use_screen(intent, group, center, fleet, nearest, projectiles);
             self.use_radar(intent, group, fleet, picture, projectiles);
             self.use_sonar(group, center, fleet, picture, projectiles);
+            if let Some(place) = helicopters::suggest_patrol(fleet, group, picture) {
+                let position = place.to_array();
+                fleet.give(group, Order::Patrol { position }, When::Now);
+            }
             if intent != Intent::Withdraw && armed {
                 self.attack(group, center, fleet, picture, projectiles, hunting);
             }
@@ -454,6 +459,10 @@ impl Commander {
             if is_submarine(contact) {
                 return !fire_control::attack_options(fleet, group, contact, 1).is_empty();
             }
+            let options = fire_control::attack_options(fleet, group, contact, 1);
+            if options.first().is_some_and(|plan| plan.by_air) {
+                return true; // nobody else can reach it
+            }
             let missiles = available(fleet, group, Role::AntiShip, contact.position);
             let in_reach = missiles
                 .iter()
@@ -501,6 +510,7 @@ impl Commander {
             .filter(|request| match request.purpose {
                 Purpose::Defence { .. } => request.age > QUICK_REACTION,
                 Purpose::Attack { .. } => request.age > REACTION * 2.0,
+                Purpose::Aircraft { .. } => request.age > REACTION,
             })
             .map(|request| (request.id, choose_plan(request)))
             .collect();
@@ -513,10 +523,11 @@ impl Commander {
 fn choose_plan(request: &Request) -> Plan {
     let best = &request.options[0];
     let same = request.options.iter();
-    let same = same.filter(|plan| plan.munition.id == best.munition.id);
+    let same =
+        same.filter(|plan| plan.munition.id == best.munition.id && plan.by_air == best.by_air);
     match request.purpose {
         Purpose::Attack { .. } => same.max_by_key(|plan| plan.count).unwrap_or(best).clone(),
-        Purpose::Defence { .. } => best.clone(),
+        Purpose::Defence { .. } | Purpose::Aircraft { .. } => best.clone(),
     }
 }
 

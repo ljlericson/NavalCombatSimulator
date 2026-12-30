@@ -15,6 +15,7 @@ struct VertexInput {
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    @location(3) color: vec4f,
 }
 
 struct VertexOutput {
@@ -22,6 +23,7 @@ struct VertexOutput {
     @location(0) normal: vec3f,
     @location(1) uv: vec2f,
     @location(2) world_position: vec3f,
+    @location(3) color: vec3f,
 }
 
 @vertex
@@ -33,6 +35,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     // Fine for rotation and uniform scale. Non-uniform scale needs a normal matrix.
     out.normal = (object.transform * vec4f(in.normal, 0.0)).xyz;
     out.uv = in.uv;
+    out.color = in.color.rgb;
     return out;
 }
 
@@ -40,5 +43,5 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let colour = textureSample(diffuse_texture, diffuse_sampler, in.uv);
     let light = surface_light(in.world_position, normalize(in.normal));
-    return vec4f(add_haze(colour.rgb * light, in.world_position), colour.a);
+    return vec4f(add_haze(colour.rgb * in.color * light, in.world_position), colour.a);
 }

@@ -2,7 +2,7 @@
 
 use std::{path::Path, rc::Rc, sync::Arc};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use winit::window::Window;
 
 use crate::clouds::{Clouds, SHADOW_MAP_SIZE};
@@ -74,12 +74,20 @@ impl Renderer {
         })
     }
 
-    pub fn load_model(&self, path: &Path) -> anyhow::Result<Model> {
+    /// See `Model::load`.
+    pub fn load_model(
+        &self,
+        path: &Path,
+        paint: [f32; 3],
+        parts: &[[Vec3; 2]],
+    ) -> anyhow::Result<Vec<Model>> {
         Model::load(
             &self.gpu.device,
             &self.gpu.queue,
             &self.layouts.material,
             path,
+            paint,
+            parts,
         )
     }
 

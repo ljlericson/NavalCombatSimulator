@@ -86,6 +86,42 @@ impl ModelData {
     }
 }
 
+impl ModelData {
+    /// Take out all triangles that lie completely between two corners.
+    pub fn take(&mut self, from: Vec3, to: Vec3) -> Vec<MeshData> {
+        let mut taken = Vec::new();
+        for mesh in &mut self.meshes {
+            let is_inside = |i: &u32| {
+                let at = Vec3::from(mesh.vertices[*i as usize].position);
+                at.cmpge(from).all() && at.cmple(to).all()
+            };
+            let triangles = mesh.indices.as_chunks::<3>().0.iter();
+            let (inside, rest): (Vec<[u32; 3]>, Vec<[u32; 3]>) =
+                triangles.partition(|triangle| triangle.iter().all(is_inside));
+            if inside.is_empty() {
+                continue;
+            }
+            // Only the corners that it needs.
+            let mut places = HashMap::new();
+            let mut vertices = Vec::new();
+            let indices = inside.as_flattened().iter().map(|&i| {
+                *places.entry(i).or_insert_with(|| {
+                    vertices.push(mesh.vertices[i as usize]);
+                    vertices.len() as u32 - 1
+                })
+            });
+            let indices = indices.collect();
+            taken.push(MeshData {
+                vertices,
+                indices,
+                material: mesh.material,
+            });
+            mesh.indices = rest.into_flattened();
+        }
+        taken
+    }
+}
+
 /// Find a texture referenced by a model file. Paths stored in models are often
 /// absolute paths from the author's computer, so also try just the file name.
 fn find_texture(model_path: &Path, references: &[&str]) -> Option<PathBuf> {

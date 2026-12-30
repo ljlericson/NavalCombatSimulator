@@ -316,12 +316,12 @@ impl Chart {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// 10 km of sea, 40 m deep, with a wall from the north edge to near the
     /// south edge, and a lake in the middle of the wall.
-    fn walled() -> Seabed {
+    pub fn walled() -> Seabed {
         let side = 257;
         let heights = (0..side * side)
             .map(|i| {

@@ -16,6 +16,11 @@ use crate::ship::Ship;
 
 /// Radius of the Earth for radio waves, which bend a little around it.
 const EARTH: f32 = 8_500_000.0;
+/// Metres at which lookouts and radars see a helicopter, and at which submarines
+/// hear the sonar that hangs from one.
+const AIRCRAFT_IN_SIGHT: f32 = 9000.0;
+const AIRCRAFT_ON_RADAR: f32 = 60_000.0;
+const DIPPING_HEARD: f32 = 12_000.0;
 /// Radio waves from a radar can be heard this much further than an echo can be
 /// seen, because they only have to travel one way.
 const LISTENING: f32 = 1.6;
@@ -312,18 +317,8 @@ fn observe(
         }
         let way = ship.position - observer.position;
         let distance = way.length();
-        let mut offer = |source, error: f32, recognised: bool| {
-            let known = best.as_ref().is_some_and(|best| best.recognised);
-            if best.as_ref().is_none_or(|best| error < best.error) {
-                best = Some(Observation {
-                    source,
-                    error,
-                    distance,
-                    recognised: recognised || known,
-                    close: false,
-                    heard: false,
-                });
-            }
+        let mut offer = |source, error, recognised| {
+            improve(&mut best, source, error, distance, recognised);
         };
         if let Some(sound) = sonar::listen(fleet, index, target)
             && is_clear(seabed, under(observer.position), under(ship.position))
@@ -366,6 +361,46 @@ fn observe(
             heard.push(way);
         }
     }
+    for helicopter in &fleet.helicopters {
+        if !helicopter.is_airborne() || fleet.side_of(helicopter.home) != Some(side) {
+            continue;
+        }
+        let way = ship.position - helicopter.flat();
+        let distance = way.length();
+        let sonar = helicopter.airframe.sonar.as_ref();
+        let sonar = sonar.filter(|_| helicopter.is_listening());
+        if sonar.is_some_and(|sonar| distance < sonar.range)
+            && is_clear(seabed, under(helicopter.flat()), under(ship.position))
+        {
+            // The sonar hangs as deep as it has to. An echo needs no guessing.
+            audible = true;
+            let error = 40.0 + distance * 0.01;
+            let is_submarine = ship.hull.dive.is_some();
+            improve(&mut best, Source::Sonar, error, distance, is_submarine);
+        }
+        let eye = helicopter.flat().extend(helicopter.position.y);
+        let horizon = horizon(eye.z, top.z);
+        if !is_visible || distance > horizon * LISTENING || !is_clear(seabed, eye, top) {
+            continue;
+        }
+        let radar = helicopter.airframe.radar.as_ref();
+        let range = radar.map_or(0.0, |radar| radar.range);
+        if distance < horizon.min(range).min(radar_limit)
+            && !decoys.blocks(helicopter.flat(), ship.position)
+        {
+            let error = 40.0 + distance * 0.003;
+            let recognised = distance < RECOGNISED;
+            improve(&mut best, Source::Radar, error, distance, recognised);
+        }
+        if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
+            let error = 50.0 + distance * 0.015;
+            improve(&mut best, Source::Visual, error, distance, true);
+            close |= distance < INSPECTION_RANGE;
+        }
+        if emits {
+            heard.push(way);
+        }
+    }
     // Listeners in different places can work out the distance from the angle
     // between the directions they hear it from.
     if best.is_none() && !heard.is_empty() {
@@ -396,6 +431,27 @@ fn observe(
     })
 }
 
+/// Keep the better of what is known already and a new observation.
+fn improve(
+    best: &mut Option<Observation>,
+    source: Source,
+    error: f32,
+    distance: f32,
+    recognised: bool,
+) {
+    let known = best.as_ref().is_some_and(|best| best.recognised);
+    if best.as_ref().is_none_or(|best| error < best.error) {
+        *best = Some(Observation {
+            source,
+            error,
+            distance,
+            recognised: recognised || known,
+            close: false,
+            heard: false,
+        });
+    }
+}
+
 /// How high above the sea the radar and lookouts of a ship are. `None` if they
 /// are below it.
 fn eye(ship: &Ship) -> Option<f32> {
@@ -412,11 +468,18 @@ fn under(place: Vec2) -> Vec3 {
     place.extend(-5.0)
 }
 
-/// Does `side` notice this missile or torpedo right now?
+/// Does `side` notice this missile, torpedo or helicopter right now?
 pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seabed) -> bool {
     let at = projectile.position;
     let flat = Vec2::new(at.x, at.z);
     let is_torpedo = projectile.munition.role == Role::Torpedo;
+    // The crew of a helicopter is warned of missiles that come at it.
+    let is_warned = fleet.helicopters.iter().any(|helicopter| {
+        fleet.side_of(helicopter.home) == Some(side) && helicopter.is_chased_by(projectile)
+    });
+    if is_warned {
+        return true;
+    }
     fleet.ships.iter().enumerate().any(|(index, ship)| {
         if fleet.side_of(index) != Some(side) || ship.damage.is_lost() {
             return false;
@@ -425,11 +488,20 @@ pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seab
         if is_torpedo {
             return distance < sonar::torpedo_range(ship);
         }
+        if projectile.is_hovering() && ship.is_submerged() && distance < DIPPING_HEARD {
+            return true;
+        }
         let Some(height) = eye(ship) else {
             return false;
         };
         let range = ship.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         let horizon = horizon(height, at.y.max(1.0));
+        if projectile.is_aircraft() {
+            let on_radar = fleet.radar_on(index) && distance < range.min(AIRCRAFT_ON_RADAR);
+            let seen = distance < AIRCRAFT_IN_SIGHT || on_radar;
+            let eye = ship.position.extend(height);
+            return seen && distance < horizon && is_clear(seabed, eye, flat.extend(at.y));
+        }
         let seen = distance < MISSILE_IN_SIGHT
             || (projectile.is_boosting() && distance < LAUNCH_IN_SIGHT)
             || (fleet.radar_on(index) && distance < range)

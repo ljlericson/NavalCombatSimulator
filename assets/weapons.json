@@ -10,7 +10,8 @@
       "warhead": 221,
       "seeker_range": 12000,
       "hit_chance": 0.85,
-      "seeker": "radar"
+      "seeker": "radar",
+      "length": 4.6
     },
     "tomahawk": {
       "name": "Maritime Tomahawk",
@@ -22,7 +23,8 @@
       "warhead": 450,
       "seeker_range": 15000,
       "hit_chance": 0.85,
-      "seeker": "both"
+      "seeker": "both",
+      "length": 6.2
     },
     "sm2": {
       "name": "SM-2",
@@ -31,7 +33,8 @@
       "min_range": 3000,
       "speed": 1000,
       "warhead": 62,
-      "hit_chance": 0.45
+      "hit_chance": 0.45,
+      "length": 4.7
     },
     "essm": {
       "name": "ESSM",
@@ -41,7 +44,8 @@
       "speed": 1100,
       "warhead": 39,
       "hit_chance": 0.55,
-      "per_cell": 4
+      "per_cell": 4,
+      "length": 3.7
     },
     "mk46": {
       "name": "Mk 46 torpedo",
@@ -102,7 +106,8 @@
       "warhead": 30,
       "seeker_range": 7000,
       "hit_chance": 0.75,
-      "seeker": "radar"
+      "seeker": "radar",
+      "length": 2.5
     },
     "chaff": {
       "name": "Chaff",
@@ -137,7 +142,8 @@
       "warhead": 221,
       "seeker_range": 12000,
       "hit_chance": 0.85,
-      "seeker": "radar"
+      "seeker": "radar",
+      "length": 4.6
     },
     "yj83": {
       "name": "YJ-83",
@@ -149,7 +155,8 @@
       "warhead": 190,
       "seeker_range": 12000,
       "hit_chance": 0.82,
-      "seeker": "radar"
+      "seeker": "radar",
+      "length": 6.4
     },
     "hq16": {
       "name": "HQ-16",
@@ -158,7 +165,8 @@
       "min_range": 2500,
       "speed": 1000,
       "warhead": 70,
-      "hit_chance": 0.5
+      "hit_chance": 0.5,
+      "length": 5.2
     },
     "camm": {
       "name": "Sea Ceptor",
@@ -167,7 +175,8 @@
       "min_range": 800,
       "speed": 1000,
       "warhead": 10,
-      "hit_chance": 0.55
+      "hit_chance": 0.55,
+      "length": 3.2
     },
     "mk48": {
       "name": "Mk 48 torpedo",
@@ -199,7 +208,8 @@
       "min_range": 1800,
       "speed": 300,
       "altitude": 350,
-      "payload": "mk46"
+      "payload": "mk46",
+      "length": 4.5
     },
     "yu8": {
       "name": "Yu-8 rocket",
@@ -208,7 +218,8 @@
       "min_range": 2000,
       "speed": 300,
       "altitude": 350,
-      "payload": "yu7"
+      "payload": "yu7",
+      "length": 5.0
     },
     "76mm": {
       "name": "76 mm shells",
@@ -239,6 +250,41 @@
       "speed": 10,
       "seeker": "sound",
       "hit_chance": 0.3
+    },
+    "hq10": {
+      "name": "HQ-10",
+      "role": "point_defence",
+      "range": 9000,
+      "min_range": 400,
+      "speed": 680,
+      "warhead": 3,
+      "seeker": "infrared",
+      "hit_chance": 0.35,
+      "length": 2.0
+    },
+    "ram": {
+      "name": "RAM",
+      "role": "point_defence",
+      "range": 9000,
+      "min_range": 400,
+      "speed": 680,
+      "warhead": 11,
+      "seeker": "infrared",
+      "hit_chance": 0.35,
+      "length": 2.8
+    },
+    "penguin": {
+      "name": "Penguin",
+      "role": "anti_ship",
+      "range": 30000,
+      "min_range": 2500,
+      "speed": 290,
+      "altitude": 6,
+      "warhead": 120,
+      "seeker_range": 9000,
+      "hit_chance": 0.82,
+      "seeker": "infrared",
+      "length": 3.0
     }
   },
   "mounts": {
@@ -401,6 +447,22 @@
       "rate": 60,
       "accepts": [
         "camm"
+      ]
+    },
+    "hq10_launcher": {
+      "name": "HQ-10 missile CIWS",
+      "kind": "ciws",
+      "rate": 12,
+      "accepts": [
+        "hq10"
+      ]
+    },
+    "searam": {
+      "name": "SeaRAM",
+      "kind": "ciws",
+      "rate": 12,
+      "accepts": [
+        "ram"
       ]
     }
   }

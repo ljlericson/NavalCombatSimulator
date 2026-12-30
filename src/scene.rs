@@ -1,12 +1,14 @@
 //! What is in the world and how it changes over time. Knows nothing about
 //! windows or how things are drawn.
 
-use std::{collections::BTreeMap, rc::Rc, time::Duration};
+use std::{collections::BTreeMap, f32::consts::TAU, rc::Rc, time::Duration};
 
 use glam::{Mat4, Quat, Vec2, Vec3};
 
 use crate::camera::Camera;
 use crate::combat::Battle;
+use crate::combat::helicopters::Helicopter;
+use crate::combat::projectiles::Projectile;
 use crate::combat::scenario::BattleDef;
 use crate::combat::sensors::{self, Contact};
 use crate::data::{Catalog, GroupRole, Level, Side};
@@ -30,6 +32,8 @@ const TETHER: f32 = 1500.0;
 const HIGHEST: f32 = 900.0;
 /// How close to the camera spray is worth the trouble.
 const SPRAY_RANGE: f32 = 2500.0;
+/// Metres above the sea below which the rotor of a helicopter whips it up.
+const DOWNWASH: f32 = 35.0;
 
 /// Identifies an object for as long as the scene exists. Never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -78,6 +82,25 @@ pub struct Contents {
     /// that makes the model point north, and its position is where the model's
     /// origin is on a ship that points north.
     pub ships: Vec<(Ship, Object)>,
+    /// Their homes are indices into the ships.
+    pub helicopters: Vec<(Helicopter, HelicopterLook)>,
+    /// Any missile, as if it were one metre long and flew north.
+    pub missile: Option<Object>,
+}
+
+/// What a helicopter is made of. The body is placed like the object of a ship.
+pub struct HelicopterLook {
+    pub body: Object,
+    pub rotors: Vec<RotorLook>,
+}
+
+/// A part that turns around an axis through `center`, in the space of the model.
+pub struct RotorLook {
+    pub model: Rc<Model>,
+    pub center: Vec3,
+    pub axis: Vec3,
+    /// Per second, at full speed.
+    pub turns: f32,
 }
 
 /// Connects a ship to the object that shows it.
@@ -104,6 +127,12 @@ pub struct Scene {
     pub seabed: Seabed,
     /// In the same order as the fleet's ships.
     hulls: Vec<Hull>,
+    /// In the same order as the fleet's helicopters. The objects are the body and
+    /// then the rotors, while the player can see them.
+    helicopters: Vec<(HelicopterLook, Vec<ObjectId>)>,
+    missile: Option<Object>,
+    /// By the number of the missile.
+    missiles: BTreeMap<u32, ObjectId>,
     objects: BTreeMap<ObjectId, Object>,
     next_id: u64,
     events: EventQueue,
@@ -123,6 +152,9 @@ impl Scene {
             time_scale: 1.0,
             seabed: Seabed::default(),
             hulls: Vec::new(),
+            helicopters: Vec::new(),
+            missile: None,
+            missiles: BTreeMap::new(),
             objects: BTreeMap::new(),
             next_id: 0,
             events: EventQueue::default(),
@@ -150,6 +182,13 @@ impl Scene {
             ships.push(ship);
         }
         self.fleet = Fleet::new(ships, Vec::new());
+        self.missile = contents.missile;
+        self.missiles.clear();
+        self.helicopters.clear();
+        for (helicopter, look) in contents.helicopters {
+            self.fleet.helicopters.push(helicopter);
+            self.helicopters.push((look, Vec::new()));
+        }
         self.battle = Battle::default();
         self.place_ships();
         self.events.push(GameEvent::SceneLoaded);
@@ -161,6 +200,7 @@ impl Scene {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |time| time.subsec_nanos());
         self.battle = Battle::new(rules.cloned().unwrap_or_default(), &self.fleet, seed);
+        self.place_aircraft(); // now it is known whose they are
     }
 
     /// Put the submarines where their orders say, before anybody sees them.
@@ -244,6 +284,16 @@ impl Scene {
         };
         let camera = &mut self.camera.position;
         let at = Vec2::new(camera.x, camera.z);
+        // Their helicopters have eyes too.
+        let flying = self.fleet.helicopters.iter().enumerate();
+        let flying = flying.filter(|(_, helicopter)| {
+            helicopter.is_airborne() && self.fleet.side_of(helicopter.home) == Some(Side::Ally)
+        });
+        let (place, depth) = flying
+            .map(|(_, helicopter)| (helicopter.flat(), 0.0))
+            .chain([(place, depth)])
+            .min_by(|a, b| at.distance(a.0).total_cmp(&at.distance(b.0)))
+            .unwrap_or((place, depth));
         let at = place + (at - place).clamp_length_max(TETHER);
         *camera = Vec3::new(at.x, camera.y.clamp(-20.0 - depth * 1.3, HIGHEST), at.y);
     }
@@ -255,7 +305,6 @@ impl Scene {
         id
     }
 
-    #[allow(dead_code, reason = "for gameplay; levels are loaded as a whole")]
     pub fn spawn(&mut self, object: Object) -> ObjectId {
         let id = self.insert(object);
         self.events.push(GameEvent::ObjectSpawned(id));
@@ -263,7 +312,6 @@ impl Scene {
     }
 
     /// Returns the removed object, or `None` if it was already gone.
-    #[allow(dead_code, reason = "for gameplay; levels are loaded as a whole")]
     pub fn despawn(&mut self, id: ObjectId) -> Option<Object> {
         let object = self.objects.remove(&id)?;
         self.events.push(GameEvent::ObjectDespawned(id));
@@ -394,6 +442,19 @@ impl Scene {
                 self.battle.effects.masts(ship, dt);
             }
         }
+        for helicopter in &self.fleet.helicopters {
+            let height = helicopter.position.y;
+            let is_low = helicopter.is_airborne() && height < DOWNWASH;
+            let is_noticed =
+                !self.has_fog() || self.fleet.side_of(helicopter.home) == Some(Side::Ally);
+            let at = helicopter.flat();
+            let is_water = self.seabed.height(at).is_none_or(|height| height < 0.0);
+            if is_low && is_noticed && is_water && at.distance(camera) < SPRAY_RANGE {
+                let strength = (1.0 - height / DOWNWASH) * 2.0;
+                let effects = &mut self.battle.effects;
+                effects.downwash(helicopter.position, strength.min(1.0), dt);
+            }
+        }
     }
 
     /// Show every ship where it is now.
@@ -407,6 +468,104 @@ impl Scene {
             if ship.is_gone() && self.objects.remove(&hull.object).is_some() {
                 self.events.push(GameEvent::ObjectDespawned(hull.object));
             }
+        }
+        self.place_aircraft();
+        self.place_missiles();
+    }
+
+    /// Can the player see something that flies? Only what somebody on their side
+    /// sees, even if it is in front of the camera.
+    fn is_noticed(&self, flying: Option<&Projectile>, side: Option<Side>) -> bool {
+        !self.has_fog()
+            || side == Some(Side::Ally)
+            || flying.is_some_and(|flying| flying.is_noticed_by(Side::Ally))
+    }
+
+    /// Show the helicopters, on deck or in the air.
+    fn place_aircraft(&mut self) {
+        for index in 0..self.helicopters.len() {
+            let helicopter = &self.fleet.helicopters[index];
+            let flying = self.battle.projectiles.flying.iter();
+            let flying = flying
+                .filter(|flying| Some(flying.id) == helicopter.flight())
+                .last();
+            // On deck it is as visible as its ship.
+            let is_visible = !helicopter.is_lost()
+                && (!helicopter.is_airborne()
+                    || self.is_noticed(flying, self.fleet.side_of(helicopter.home)));
+            if !is_visible {
+                for object in std::mem::take(&mut self.helicopters[index].1) {
+                    self.despawn(object);
+                }
+                continue;
+            }
+            let (look, objects) = &self.helicopters[index];
+            let body = Object {
+                model: look.body.model.clone(),
+                position: helicopter.position + helicopter.rotation() * look.body.position,
+                rotation: helicopter.rotation() * look.body.rotation,
+                scale: look.body.scale,
+            };
+            let rotors = look.rotors.iter().map(|rotor| {
+                let turn = (helicopter.rotor * rotor.turns).fract() * TAU;
+                let turn = Quat::from_axis_angle(rotor.axis, turn);
+                // Everything turns around the center, which stays where it is.
+                let shift = (rotor.center - turn * rotor.center) * body.scale;
+                Object {
+                    model: rotor.model.clone(),
+                    position: body.position + body.rotation * shift,
+                    rotation: body.rotation * turn,
+                    scale: body.scale,
+                }
+            });
+            let mut parts: Vec<Object> = rotors.collect();
+            parts.insert(0, body);
+            if objects.is_empty() {
+                let objects = parts.into_iter().map(|part| self.spawn(part));
+                self.helicopters[index].1 = objects.collect();
+                continue;
+            }
+            for (object, part) in objects.clone().into_iter().zip(parts) {
+                self.objects.insert(object, part);
+            }
+        }
+    }
+
+    /// Show every missile that the player's side knows about.
+    fn place_missiles(&mut self) {
+        let Some(missile) = &self.missile else {
+            return;
+        };
+        let mut gone = std::mem::take(&mut self.missiles);
+        let mut wanted = Vec::new();
+        for flying in &self.battle.projectiles.flying {
+            let is_missile = !flying.is_torpedo() && !flying.is_aircraft();
+            if is_missile && self.is_noticed(Some(flying), Some(flying.side)) {
+                let way = flying.velocity.normalize_or(Vec3::Y);
+                let heading = Quat::from_rotation_y(-way.x.atan2(-way.z));
+                let climb = Quat::from_rotation_x(way.y.clamp(-1.0, 1.0).asin());
+                let object = Object {
+                    model: missile.model.clone(),
+                    position: flying.position,
+                    rotation: heading * climb * missile.rotation,
+                    scale: missile.scale * flying.munition.length,
+                };
+                wanted.push((flying.id, object));
+            }
+        }
+        for (id, object) in wanted {
+            let known = gone.remove(&id);
+            let object = match known {
+                Some(known) => {
+                    self.objects.insert(known, object);
+                    known
+                }
+                None => self.spawn(object),
+            };
+            self.missiles.insert(id, object);
+        }
+        for object in gone.into_values() {
+            self.despawn(object);
         }
     }
 
@@ -439,6 +598,7 @@ mod tests {
             class: Default::default(),
             noise: 1.0,
             dive: None,
+            flight_deck: None,
         };
         let sea = Sea::now(&scene.environment, &[]);
         (Ship::new(hull, 0, Vec2::ZERO, 0.0, &sea), object())

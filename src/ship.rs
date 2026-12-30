@@ -71,6 +71,8 @@ pub struct Hull {
     pub noise: f32,
     /// Only submarines have it.
     pub dive: Option<DiveDef>,
+    /// Where a helicopter lands, as `ShipDef::flight_deck`.
+    pub flight_deck: Option<Vec3>,
 }
 
 impl Hull {
@@ -85,6 +87,7 @@ impl Hull {
             class: ship.class,
             noise: ship.noise.clamp(0.0, 10.0),
             dive: ship.dive,
+            flight_deck: ship.flight_deck.map(Vec3::from),
         }
     }
 }
@@ -131,6 +134,9 @@ pub struct Ship {
     /// The heading on which it runs from a torpedo.
     evading: Option<f32>,
     helm: Helm,
+    /// The last place that it was sent to. It may have ended up somewhere else,
+    /// if that is on land.
+    sent_to: Option<Vec2>,
     motion: Motion,
     /// Metres that the bow is deeper in the water than when it lies still.
     pub bow_depth: f32,
@@ -209,6 +215,7 @@ impl Ship {
             uproar: 0.0,
             evading: None,
             helm: Helm::Hold,
+            sent_to: None,
             motion,
             bow_depth: 0.0,
             bow_plunge: 0.0,
@@ -340,10 +347,21 @@ impl Ship {
 
     pub fn sail_to(&mut self, destination: Vec2) {
         self.helm = Helm::Plan(destination);
+        self.sent_to = Some(destination);
     }
 
     pub fn stop(&mut self) {
         self.helm = Helm::Hold;
+        self.sent_to = None;
+    }
+
+    /// Stay here, because it is as close as it gets to where it was sent.
+    pub fn settle_for_this(&mut self) {
+        self.helm = Helm::Hold;
+    }
+
+    pub fn sent_to(&self) -> Option<Vec2> {
+        self.sent_to
     }
 
     pub fn is_idle(&self) -> bool {
@@ -725,6 +743,7 @@ mod tests {
             class: ShipClass::Warship,
             noise: 1.0,
             dive: None,
+            flight_deck: None,
         }
     }
 

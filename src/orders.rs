@@ -65,6 +65,12 @@ pub enum Order {
     },
     /// Hang chaff between the group and the enemy.
     ChaffScreen,
+    /// Send the helicopters to look around a place, and keep them there.
+    Patrol {
+        position: [f32; 2],
+    },
+    /// Call the helicopters back.
+    Recall,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,10 +117,11 @@ pub enum Department {
     Helm,
     Weapons,
     Sensors,
+    Air,
 }
 
 /// For whoever writes a level.
-const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, sonar active, deploy towed sonar, dive deep, periscope depth, surface, automatic on, escort group 2, chaff screen";
+const EXAMPLES: &str = "move 1 km west, move 500 m 045, move to 900 -1500, speed 20 knots, stop, attack contact 1, cease fire, radar passive, sonar active, deploy towed sonar, dive deep, periscope depth, surface, automatic on, escort group 2, chaff screen, patrol 5000 -8000, recall helicopters";
 
 const DIRECTIONS: [(&str, &str); 8] = [
     ("north", "n"),
@@ -143,6 +150,7 @@ impl Order {
             Order::Radar { .. } | Order::Sonar { .. } | Order::TowedSonar { .. } => {
                 Department::Sensors
             }
+            Order::Patrol { .. } | Order::Recall => Department::Air,
         }
     }
 
@@ -158,6 +166,7 @@ impl Order {
                 | Order::Dive { .. }
                 | Order::Automatic { .. }
                 | Order::ChaffScreen
+                | Order::Recall
         )
     }
 }
@@ -208,6 +217,10 @@ impl fmt::Display for Order {
             Order::Automatic { on: false } => write!(f, "automatic off"),
             Order::Escort { group } => write!(f, "escort group {}", group + 1),
             Order::ChaffScreen => write!(f, "chaff screen"),
+            Order::Patrol {
+                position: [east, south],
+            } => write!(f, "patrol {east} {south}"),
+            Order::Recall => write!(f, "recall helicopters"),
         }
     }
 }
@@ -260,6 +273,10 @@ impl FromStr for Order {
                 Ok(Order::Escort { group: number - 1 })
             }
             ["chaff"] | ["chaff" | "lay" | "fire", "screen" | "rockets"] => Ok(Order::ChaffScreen),
+            ["recall"] | ["recall", "helicopter" | "helicopters"] => Ok(Order::Recall),
+            ["patrol", east, south] => Ok(Order::Patrol {
+                position: place(east, south)?,
+            }),
             ["speed", knots] | ["speed", knots, "knots" | "knot" | "kn"] => {
                 let knots = number(knots)?;
                 ensure!(
@@ -269,12 +286,7 @@ impl FromStr for Order {
                 Ok(Order::SetSpeed { knots })
             }
             ["move" | "go" | "sail", "to", east, south] => {
-                let position = [number(east)?, number(south)?];
-                ensure!(
-                    position.iter().all(|p| p.abs() <= limits::POSITION),
-                    "that is more than {} km from the centre of the map",
-                    limits::POSITION / 1000.0
-                );
+                let position = place(east, south)?;
                 Ok(Order::MoveTo { position })
             }
             ["move" | "go" | "sail", distance, unit, heading @ ..] if !heading.is_empty() => {
@@ -335,6 +347,17 @@ fn number(word: &str) -> anyhow::Result<f32> {
         .with_context(|| format!("'{word}' is not a number"))?;
     ensure!(value.is_finite(), "'{word}' is not a usable number");
     Ok(value)
+}
+
+/// Metres on the map.
+fn place(east: &str, south: &str) -> anyhow::Result<[f32; 2]> {
+    let position = [number(east)?, number(south)?];
+    ensure!(
+        position.iter().all(|p| p.abs() <= limits::POSITION),
+        "that is more than {} km from the centre of the map",
+        limits::POSITION / 1000.0
+    );
+    Ok(position)
 }
 
 /// "west", "north east", "NE", "heading 270" or "270 degrees".
@@ -412,6 +435,8 @@ mod tests {
             "automatic off",
             "escort group 3",
             "chaff screen",
+            "patrol 9000 -1500.5",
+            "recall helicopters",
         ] {
             let json = serde_json::to_string(&parse(text)).unwrap();
             assert_eq!(json, format!("\"{text}\""));
@@ -436,6 +461,8 @@ mod tests {
             "attack everyone",
             "escort group 0",
             "escort everyone",
+            "patrol 1e9 0",
+            "patrol north",
         ] {
             assert!(text.parse::<Order>().is_err(), "{text}");
         }

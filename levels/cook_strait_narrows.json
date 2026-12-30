@@ -1,0 +1,194 @@
+{
+  "name": "Cook Strait: the narrows",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.35,
+    "cloud_base": 1500,
+    "visibility_km": 32,
+    "sun_heading": 60,
+    "sun_elevation": 22
+  },
+  "ships": [
+    {
+      "ship": "hobart",
+      "position": [
+        8000,
+        33000
+      ],
+      "heading": 340,
+      "group": "Alpha",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        9200,
+        33600
+      ],
+      "heading": 340,
+      "group": "Alpha"
+    },
+    {
+      "ship": "ticonderoga",
+      "position": [
+        24000,
+        29000
+      ],
+      "heading": 330,
+      "group": "Bravo",
+      "helicopter": {
+        "aircraft": "seahawk",
+        "loadout": "Strike"
+      }
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        25200,
+        29600
+      ],
+      "heading": 330,
+      "group": "Bravo",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -4000,
+        -36000
+      ],
+      "heading": 160,
+      "group": "Red one"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -5000,
+        -36800
+      ],
+      "heading": 160,
+      "group": "Red one"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -3000,
+        -36900
+      ],
+      "heading": 160,
+      "group": "Red one"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        24000,
+        -38000
+      ],
+      "heading": 200,
+      "group": "Red two"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        25000,
+        -38800
+      ],
+      "heading": 200,
+      "group": "Red two"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    }
+  ],
+  "battle": {
+    "briefing": "Two fleets want Cook Strait, and it is only 22 km wide at the narrows. The hills on both sides and the islands in the north-west hide ships from radar. Hold the narrows for 30 minutes, or break the enemy.",
+    "zones": [
+      {
+        "name": "The narrows",
+        "position": [
+          10000,
+          -3000
+        ],
+        "radius": 6000
+      }
+    ],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "hold",
+          "zone": "The narrows",
+          "minutes": 30
+        }
+      },
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "hold",
+          "zone": "The narrows",
+          "minutes": 30
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 45,
+      "enemy_points": 42
+    },
+    "intel": "rough"
+  },
+  "land": [
+    {
+      "terrain": "cook_strait",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "temperate"
+    }
+  ]
+}

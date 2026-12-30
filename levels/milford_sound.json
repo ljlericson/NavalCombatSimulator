@@ -1,0 +1,185 @@
+{
+  "name": "Milford Sound",
+  "sea_state": 3,
+  "weather": {
+    "cloud_coverage": 0.55,
+    "cloud_base": 1500,
+    "visibility_km": 26,
+    "sun_heading": 300,
+    "sun_elevation": 28
+  },
+  "ships": [
+    {
+      "ship": "hobart",
+      "position": [
+        -19000,
+        -17000
+      ],
+      "heading": 120,
+      "group": "Alpha",
+      "helicopter": {
+        "aircraft": "seahawk",
+        "loadout": "Strike"
+      }
+    },
+    {
+      "ship": "type_26",
+      "position": [
+        -20000,
+        -18200
+      ],
+      "heading": 120,
+      "group": "Alpha",
+      "helicopter": {
+        "aircraft": "seahawk"
+      }
+    },
+    {
+      "ship": "ticonderoga",
+      "position": [
+        -3000,
+        -29000
+      ],
+      "heading": 150,
+      "group": "Bravo",
+      "helicopter": {
+        "aircraft": "seahawk",
+        "loadout": "Mixed"
+      }
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -4200,
+        -29800
+      ],
+      "heading": 150,
+      "group": "Bravo"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        13000,
+        7400
+      ],
+      "heading": 300,
+      "group": "Red one"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        14600,
+        8900
+      ],
+      "heading": 300,
+      "group": "Red one"
+    },
+    {
+      "ship": "type_054a",
+      "position": [
+        -15100,
+        25500
+      ],
+      "heading": 310,
+      "group": "Red two"
+    },
+    {
+      "ship": "arleigh_burke",
+      "position": [
+        -15700,
+        24000
+      ],
+      "heading": 310,
+      "group": "Red two"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        1000,
+        -3000
+      ],
+      "heading": 300,
+      "group": "Red wolf"
+    }
+  ],
+  "groups": [
+    {
+      "name": "Alpha",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Bravo",
+      "side": "ally",
+      "radar": "passive",
+      "speed": 20,
+      "orders": []
+    },
+    {
+      "name": "Red one",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 18,
+      "orders": []
+    },
+    {
+      "name": "Red two",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 18,
+      "orders": []
+    },
+    {
+      "name": "Red wolf",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 8,
+      "orders": [],
+      "depth": "deep"
+    }
+  ],
+  "battle": {
+    "briefing": "An enemy squadron is hiding in the fiords of the south-west. Mountains more than 1500 m high stand on both sides of Milford Sound, so no radar on the open sea can look inside, and no missile can reach what lies behind them. Find the ships with your helicopters or go in after them, and sink them before a storm lets them slip away in 4 hours. A submarine guards the coast.",
+    "zones": [],
+    "goals": [
+      {
+        "side": "ally",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.7
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "destroy",
+          "share": 0.6
+        }
+      },
+      {
+        "side": "enemy",
+        "goal": {
+          "kind": "survive",
+          "minutes": 240
+        }
+      }
+    ],
+    "taskforce": {
+      "points": 46,
+      "enemy_points": 0
+    },
+    "intel": "rough"
+  },
+  "land": [
+    {
+      "terrain": "fiordland",
+      "position": [
+        0,
+        0
+      ],
+      "biome": "fiordland"
+    }
+  ]
+}

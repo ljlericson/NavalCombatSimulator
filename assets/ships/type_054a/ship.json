@@ -76,33 +76,33 @@
       }
     },
     {
-      "mount": "type730",
+      "mount": "hq10_launcher",
       "name": "Port CIWS",
       "position": [
-        -6,
-        13,
-        -21
+        -6.9,
+        12,
+        -33.3
       ],
       "facing": 270,
-      "arc": 200,
-      "capacity": 1280,
+      "arc": 240,
+      "capacity": 18,
       "load": {
-        "30mm": 1280
+        "hq10": 18
       }
     },
     {
-      "mount": "type730",
+      "mount": "hq10_launcher",
       "name": "Starboard CIWS",
       "position": [
-        6,
-        13,
-        -21
+        6.9,
+        12,
+        -33.3
       ],
       "facing": 90,
-      "arc": 200,
-      "capacity": 1280,
+      "arc": 240,
+      "capacity": 18,
       "load": {
-        "30mm": 1280
+        "hq10": 18
       }
     },
     {

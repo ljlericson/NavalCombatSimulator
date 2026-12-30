@@ -5,8 +5,11 @@
 //! downloads once and saves a heightmap, so the game itself never needs a
 //! connection.
 //!
-//! Heights of real places come from the free Terrain Tiles on AWS. They have no
-//! usable depths, so the sea floor is made up: it slopes down from the coast.
+//! Heights of real places come from the free Terrain Tiles on AWS. Depths are
+//! only in the coarse ones, and wrong near the coast, so the sea floor is partly
+//! made up: it slopes down from the coast until it is as deep as it really is.
+//! Fiords are missing, so they need two more numbers: how deep the water is at
+//! least, and how steeply the shore goes down, such as `250 0.3`.
 
 use std::{
     fs,
@@ -43,8 +46,19 @@ const MIN_WATER_AREA: f32 = 60_000.0;
 /// up as sandbanks along the coast.
 const MIN_ISLAND_HEIGHT: f32 = 4.0;
 const MAX_FALSE_ISLAND_AREA: f32 = 500_000.0;
+/// So are islands higher than this many times their width, and points that rise
+/// this steeply above everything around them, this many points away.
+const STEEPEST_ISLAND: f32 = 1.2;
+const STEEPEST_SPIKE: f32 = 1.0;
+const SPIKE_REACH: isize = 4;
+/// Heights where nothing better is known, and metres down for each metre from
+/// the coast.
 const SEA_FLOOR: f32 = -40.0;
 const SEA_SLOPE: f32 = 0.035;
+/// Nothing dives deeper than this, and heights are more exact without it.
+const DEEPEST: f32 = -600.0;
+/// The finest tiles that have depths.
+const DEPTH_ZOOM: u32 = 8;
 /// The outer part of the terrain sinks into the sea, so it doesn't end in a cliff.
 const BORDER: f32 = 0.04;
 
@@ -53,10 +67,23 @@ const ATTRIBUTION: &str =
     "Terrain Tiles on AWS (Mapzen, Tilezen). See assets/terrain/ATTRIBUTION.md";
 
 pub fn run(arguments: &[String]) -> anyhow::Result<()> {
-    let usage = "usage: import-terrain <id> <latitude> <longitude> <size in km>";
-    let [name, latitude, longitude, size_km] = arguments else {
+    let usage = "usage: import-terrain <id> <latitude> <longitude> <size in km> \
+                 [<least depth in metres> <slope of the shore>]";
+    let (basics, shore) = arguments.split_at_checked(4).context(usage)?;
+    let [name, latitude, longitude, size_km] = basics else {
         anyhow::bail!(usage);
     };
+    let mut floor = SeaFloor::default();
+    match shore {
+        [] => {}
+        [depth, slope] => {
+            floor.height = -depth.parse::<f32>().context(usage)?;
+            floor.slope = slope.parse().context(usage)?;
+            let is_possible = (DEEPEST..-1.0).contains(&floor.height) && floor.slope > 0.0;
+            ensure!(is_possible, "nothing can be that deep or steep");
+        }
+        _ => anyhow::bail!(usage),
+    }
     let latitude: f64 = latitude.parse().context(usage)?;
     let longitude: f64 = longitude.parse().context(usage)?;
     let size = size_km.parse::<f64>().context(usage)? * 1000.0;
@@ -78,19 +105,22 @@ pub fn run(arguments: &[String]) -> anyhow::Result<()> {
         cells /= 2;
     }
     let cell = size / cells as f64;
-    let tiles = Tiles::download(latitude, longitude, size, cell)?;
+    let tiles = Tiles::download(latitude, longitude, size, zoom_for(latitude, cell))?;
+    let depths = Tiles::download(latitude, longitude, size, DEPTH_ZOOM)?;
 
     let side = cells + 1;
     let mut heights = Vec::with_capacity(side * side);
+    floor.known = Vec::with_capacity(side * side);
     for row in 0..side {
         for column in 0..side {
             let east = column as f64 * cell - size * 0.5;
             let north = size * 0.5 - row as f64 * cell;
             let (lat, lon) = offset(latitude, longitude, east, north);
             heights.push(tiles.height(lat, lon));
+            floor.known.push(depths.height(lat, lon));
         }
     }
-    shape_sea(&mut heights, side, cell as f32);
+    shape_sea(&mut heights, side, cell as f32, &floor);
 
     let definition = TerrainDef {
         name: name.clone(),
@@ -147,7 +177,8 @@ impl ImageImport {
         );
         let (mut heights, side) = self.read()?;
         if self.shape_sea {
-            shape_sea(&mut heights, side, self.size / (side - 1) as f32);
+            let cell = self.size / (side - 1) as f32;
+            shape_sea(&mut heights, side, cell, &SeaFloor::default());
         }
         ensure!(
             heights.iter().any(|height| *height > 0.0),
@@ -252,6 +283,12 @@ fn offset(latitude: f64, longitude: f64, east: f64, north: f64) -> (f64, f64) {
     (lat, lon)
 }
 
+/// The coarsest zoom that still has a pixel for every point.
+fn zoom_for(latitude: f64, cell: f64) -> u32 {
+    let metres_per_pixel = 156_543.0 * latitude.to_radians().cos();
+    ((metres_per_pixel / cell).log2().ceil().max(0.0) as u32).min(MAX_ZOOM)
+}
+
 /// A block of downloaded map tiles joined into one image.
 struct Tiles {
     zoom: u32,
@@ -264,7 +301,7 @@ struct Tiles {
 }
 
 impl Tiles {
-    fn download(latitude: f64, longitude: f64, size: f64, cell: f64) -> anyhow::Result<Self> {
+    fn download(latitude: f64, longitude: f64, size: f64, zoom: u32) -> anyhow::Result<Self> {
         let half = size * 0.5;
         let (north, west) = offset(latitude, longitude, -half, half);
         let (south, east) = offset(latitude, longitude, half, -half);
@@ -273,9 +310,7 @@ impl Tiles {
             "areas across the 180 degree line are not supported"
         );
 
-        // The coarsest zoom that still has a pixel for every point.
-        let metres_per_pixel = 156_543.0 * latitude.to_radians().cos();
-        let mut zoom = ((metres_per_pixel / cell).log2().ceil().max(0.0) as u32).min(MAX_ZOOM);
+        let mut zoom = zoom; // coarser if that is too much
         let (x, y, columns, rows) = loop {
             let (left, top) = mercator(north, west, zoom);
             let (right, bottom) = mercator(south, east, zoom);
@@ -385,16 +420,38 @@ fn download_tile(agent: &ureq::Agent, url: &str) -> anyhow::Result<Vec<f32>> {
         .collect())
 }
 
+/// What is known about the ground under water.
+struct SeaFloor {
+    /// It goes down to this at least, if it is far enough from the coast.
+    height: f32,
+    slope: f32,
+    /// Real heights, for each point of the terrain, or nothing.
+    known: Vec<f32>,
+}
+
+impl Default for SeaFloor {
+    fn default() -> Self {
+        Self {
+            height: SEA_FLOOR,
+            slope: SEA_SLOPE,
+            known: Vec::new(),
+        }
+    }
+}
+
 /// Give the sea a floor and make the edges of the map sink into it.
-fn shape_sea(heights: &mut [f32], side: usize, cell: f32) {
+fn shape_sea(heights: &mut [f32], side: usize, cell: f32, floor: &SeaFloor) {
+    remove_spikes(heights, side, cell);
     let mut water: Vec<bool> = heights.iter().map(|&h| h <= SEA_THRESHOLD).collect();
     let cells = |area: f32| (area / (cell * cell)) as usize;
     for patch in patches(&water, side) {
         let is_error = if water[patch[0]] {
             patch.len() < cells(MIN_WATER_AREA)
         } else {
+            let highest = patch.iter().map(|&i| heights[i]).fold(0.0, f32::max);
+            let width = (patch.len() as f32).sqrt() * cell;
             patch.len() < cells(MAX_FALSE_ISLAND_AREA)
-                && patch.iter().all(|&i| heights[i] < MIN_ISLAND_HEIGHT)
+                && (highest < MIN_ISLAND_HEIGHT || highest > width * STEEPEST_ISLAND)
         };
         if is_error {
             for i in patch {
@@ -406,7 +463,9 @@ fn shape_sea(heights: &mut [f32], side: usize, cell: f32) {
     let distance = distance_field(&water, side);
     for (i, height) in heights.iter_mut().enumerate() {
         *height = if water[i] {
-            (-1.0 - distance[i] * cell * SEA_SLOPE).max(SEA_FLOOR)
+            let known = floor.known.get(i).copied().unwrap_or(0.0);
+            let bottom = known.min(floor.height).max(DEEPEST);
+            (-1.0 - distance[i] * cell * floor.slope).max(bottom)
         } else {
             height.max(SEA_THRESHOLD)
         };
@@ -414,7 +473,42 @@ fn shape_sea(heights: &mut [f32], side: usize, cell: f32) {
         let edge = column.min(row).min(side - 1 - column).min(side - 1 - row);
         let t = (edge as f32 / (side as f32 * BORDER)).min(1.0);
         let inland = t * t * (3.0 - 2.0 * t);
-        *height = SEA_FLOOR + (*height - SEA_FLOOR) * inland;
+        if *height > SEA_FLOOR {
+            *height = SEA_FLOOR + (*height - SEA_FLOOR) * inland;
+        }
+    }
+}
+
+/// Flatten points that stand out from the land like needles.
+fn remove_spikes(heights: &mut [f32], side: usize, cell: f32) {
+    let reach = SPIKE_REACH;
+    let ring = [
+        (reach, 0),
+        (reach - 1, reach - 1),
+        (0, reach),
+        (1 - reach, reach - 1),
+        (-reach, 0),
+        (1 - reach, 1 - reach),
+        (0, -reach),
+        (reach - 1, 1 - reach),
+    ];
+    let limit = reach as f32 * cell * STEEPEST_SPIKE;
+    let last = side as isize - 1;
+    let spikes: Vec<(usize, f32)> = (0..heights.len())
+        .filter(|&i| heights[i] > limit)
+        .filter_map(|i| {
+            let (column, row) = ((i % side) as isize, (i / side) as isize);
+            let around = ring.map(|(x, y)| {
+                let (x, y) = ((column + x).clamp(0, last), (row + y).clamp(0, last));
+                heights[(y * side as isize + x) as usize]
+            });
+            let highest = around.into_iter().fold(f32::MIN, f32::max);
+            let mean = around.iter().sum::<f32>() / around.len() as f32;
+            (heights[i] > highest + limit).then_some((i, mean))
+        })
+        .collect();
+    for (i, height) in spikes {
+        heights[i] = height;
     }
 }
 
@@ -467,14 +561,24 @@ mod tests {
         }
         heights[32 * side + 32] = 0.0;
         heights[50 * side + 50] = 2.0;
-        shape_sea(&mut heights, side, 100.0);
+        heights[10 * side + 50] = 2000.0;
+        heights[34 * side + 34] = 2000.0;
+        let mut floor = SeaFloor {
+            known: vec![0.0; side * side],
+            ..SeaFloor::default()
+        };
+        floor.known[..side * 10].fill(-90.0);
+        shape_sea(&mut heights, side, 100.0, &floor);
         let at = |column: usize, row: usize| heights[row * side + column];
         assert_eq!(at(30, 30), 50.0);
         assert!(at(32, 32) > 0.0, "a puddle must not become sea");
         assert!(at(50, 50) < 0.0, "a low speck must not become an island");
+        assert!(at(50, 10) < 0.0, "nor a needle");
+        assert!((1.0..=50.0).contains(&at(34, 34)), "wherever it is");
         assert!(at(38, 32) < 0.0 && at(41, 32) < at(38, 32));
         assert_eq!(at(26, 32), at(38, 32), "both sides must match");
-        assert_eq!(at(0, 0), SEA_FLOOR);
+        assert_eq!(at(0, 64), SEA_FLOOR);
+        assert_eq!(at(0, 0), -90.0, "as deep as it is known to be");
     }
 
     #[test]

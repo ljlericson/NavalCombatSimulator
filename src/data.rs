@@ -19,6 +19,7 @@ use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const SHIPS_DIR: &str = "assets/ships";
+const AIRCRAFT_DIR: &str = "assets/aircraft";
 pub const TERRAIN_DIR: &str = "assets/terrain";
 const BIOMES_FILE: &str = "assets/biomes.json";
 const LEVELS_DIR: &str = "levels";
@@ -29,12 +30,13 @@ pub mod limits {
     pub const GROUPS: usize = 16;
     /// Starting orders for each group.
     pub const ORDERS: usize = 32;
-    /// Each piece of land takes up to 60 MB: see `HEIGHTMAP_SIDE`.
+    /// Each piece of land takes up to 230 MB: see `HEIGHTMAP_SIDE`.
     pub const LANDS: usize = 4;
-    /// Points along a side of a heightmap. The largest takes 17 MB in main
-    /// memory, and 39 MB on the graphics card.
-    pub const HEIGHTMAP_SIDE: u32 = 2049;
-    pub const TERRAIN_SIZE: f32 = 60_000.0;
+    /// Points along a side of a heightmap. The largest takes 67 MB in main
+    /// memory, and 157 MB on the graphics card.
+    pub const HEIGHTMAP_SIDE: u32 = 4097;
+    /// The whole world, or a terrain would end in sight of ships.
+    pub const TERRAIN_SIZE: f32 = 100_000.0;
     /// Highest and lowest a heightmap can reach.
     pub const TERRAIN_HEIGHT: f32 = 9_000.0;
     /// How far from the centre of the world anything can be placed.
@@ -60,6 +62,10 @@ pub struct ShipDef {
     /// of its waterline ends up at the ship's position.
     #[serde(default)]
     pub model_offset: [f32; 3],
+    /// Linear red, green and blue that darken the model's own colours, for models
+    /// that were drawn much too bright.
+    #[serde(default = "unpainted")]
+    pub paint: [f32; 3],
     /// How deep the ship reaches below the waterline.
     #[serde(default)]
     pub draught: f32,
@@ -79,6 +85,10 @@ pub struct ShipDef {
     /// How loud it is compared to a warship.
     #[serde(default = "one")]
     pub noise: f32,
+    /// Where a helicopter lands, in metres `[starboard, up, forward]` from the
+    /// middle of the waterline. Only ships that can carry one have it.
+    #[serde(default)]
+    pub flight_deck: Option<[f32; 3]>,
     /// Only for submarines, which all need it.
     #[serde(default)]
     pub dive: Option<DiveDef>,
@@ -101,6 +111,83 @@ pub struct ShipDef {
     /// Points it takes out of the budget for a task force.
     #[serde(default = "default_cost")]
     pub cost: u32,
+}
+
+/// A helicopter that ships with a flight deck can take along.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AircraftDef {
+    pub name: String,
+    /// For messages and labels.
+    pub short_name: String,
+    /// Relative to the aircraft's folder. The next four are as in `ShipDef`; the
+    /// wheels stand at height 0.
+    pub model: PathBuf,
+    #[serde(default)]
+    pub model_heading: f32,
+    #[serde(default = "one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub model_offset: [f32; 3],
+    #[serde(default = "unpainted")]
+    pub paint: [f32; 3],
+    /// Parts of the model that turn.
+    #[serde(default)]
+    pub rotors: Vec<RotorDef>,
+    /// Knots.
+    pub max_speed: f32,
+    /// Minutes that it can stay in the air.
+    pub endurance: f32,
+    /// Minutes on deck until it is refuelled and armed again.
+    pub turnaround: f32,
+    #[serde(default)]
+    pub radar: Option<SensorDef>,
+    /// Lowered into the water while it hovers. It sends out sound, so it finds
+    /// submarines however quiet they are.
+    #[serde(default)]
+    pub sonar: Option<SensorDef>,
+    /// Munition ids and how many of each.
+    pub load: BTreeMap<String, u32>,
+    /// What this way to arm it is called.
+    pub load_name: String,
+    #[serde(default)]
+    pub loadouts: Vec<AircraftLoadDef>,
+    /// Chaff and flares that it releases by itself when a missile comes at it.
+    #[serde(default)]
+    pub decoys: BTreeMap<String, u32>,
+    /// How many times the ship can arm it again.
+    #[serde(default)]
+    pub reloads: u32,
+    /// Points that it takes out of the budget for a task force.
+    pub cost: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AircraftLoadDef {
+    pub name: String,
+    pub load: BTreeMap<String, u32>,
+}
+
+/// Everything in the model between two corners turns around an axis. All in
+/// units of the model file.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotorDef {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub center: [f32; 3],
+    pub axis: [f32; 3],
+    /// Turns per minute.
+    pub rpm: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SensorDef {
+    pub name: String,
+    /// Metres.
+    pub range: f32,
 }
 
 /// How a submarine dives. Metres below where it floats on the surface.
@@ -334,9 +421,22 @@ pub struct ShipPlacement {
     /// One of the ship's loadouts. The standard one if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loadout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helicopter: Option<HelicopterDef>,
     /// Name of the naval group that the ship belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+}
+
+/// The helicopter that a ship takes along, if it has a flight deck.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelicopterDef {
+    /// The name of a folder in `assets/aircraft`.
+    pub aircraft: String,
+    /// One of the aircraft's loadouts. The standard one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<String>,
 }
 
 /// A naval group: ships that get their orders together.
@@ -383,6 +483,10 @@ fn is_false(value: &bool) -> bool {
 
 fn one() -> f32 {
     1.0
+}
+
+fn unpainted() -> [f32; 3] {
+    [1.0; 3]
 }
 
 fn default_length() -> f32 {
@@ -581,6 +685,7 @@ impl Level {
 /// Everything that levels can refer to.
 pub struct Catalog {
     pub ships: BTreeMap<String, ShipDef>,
+    pub aircraft: BTreeMap<String, AircraftDef>,
     pub terrains: BTreeMap<String, TerrainDef>,
     pub biomes: BTreeMap<String, BiomeDef>,
     pub arsenal: Arsenal,
@@ -592,6 +697,8 @@ impl Catalog {
     pub fn load() -> (Self, Vec<String>) {
         let mut problems = Vec::new();
         let ships: BTreeMap<String, ShipDef> = read_folders(SHIPS_DIR, "ship.json", &mut problems);
+        let aircraft: BTreeMap<String, AircraftDef> =
+            read_folders(AIRCRAFT_DIR, "aircraft.json", &mut problems);
         let terrains = read_folders(TERRAIN_DIR, "terrain.json", &mut problems);
         let biomes = read_json(Path::new(BIOMES_FILE)).unwrap_or_else(|e| {
             problems.push(format!("{e:#}"));
@@ -612,8 +719,17 @@ impl Catalog {
                 }
             }
         }
+        for aircraft in aircraft.values() {
+            let loadouts = aircraft.loadouts.iter().map(|l| Some(l.name.as_str()));
+            for loadout in std::iter::once(None).chain(loadouts) {
+                if let Err(e) = arsenal.arm(aircraft, loadout) {
+                    problems.push(format!("{e:#}"));
+                }
+            }
+        }
         let catalog = Self {
             ships,
+            aircraft,
             terrains,
             biomes,
             arsenal,
@@ -631,6 +747,11 @@ impl Catalog {
     pub fn ship_model_path(&self, id: &str) -> Option<PathBuf> {
         let ship = self.ships.get(id)?;
         Some(Path::new(SHIPS_DIR).join(id).join(&ship.model))
+    }
+
+    pub fn aircraft_model_path(&self, id: &str) -> Option<PathBuf> {
+        let aircraft = self.aircraft.get(id)?;
+        Some(Path::new(AIRCRAFT_DIR).join(id).join(&aircraft.model))
     }
 
     pub fn heightmap_path(&self, id: &str) -> Option<PathBuf> {
@@ -743,6 +864,10 @@ mod tests {
             position: [1.5, -20.0],
             heading: 90.0,
             loadout: Some("Strike".into()),
+            helicopter: Some(HelicopterDef {
+                aircraft: "seahawk".into(),
+                loadout: None,
+            }),
             group: Some("Red".into()),
         };
         let group = GroupDef {

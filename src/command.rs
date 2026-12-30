@@ -8,6 +8,7 @@
 use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Slider, Ui};
 use glam::{Vec2, Vec4};
 
+use crate::combat::helicopters::{self, Activity, Helicopter, State};
 use crate::combat::weapons::Role;
 use crate::combat_ui::{contact_color, describe_contact, draw_marks, room_for_messages};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
@@ -41,7 +42,7 @@ pub struct Command {
     /// List every contact, not only the first few.
     all_contacts: bool,
     /// The next click on the map is a destination.
-    choosing_place: bool,
+    choosing: Option<Choosing>,
     timing: Timing,
     kilometres: f32,
     /// While the slider is being moved.
@@ -74,6 +75,13 @@ enum Selected {
     Group(usize),
 }
 
+/// What the place is for that the player is about to click.
+#[derive(Clone, Copy, PartialEq)]
+enum Choosing {
+    Destination,
+    Patrol,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Timing {
     Now,
@@ -90,7 +98,7 @@ impl Command {
             selected: Selected::Nothing,
             contact: None,
             all_contacts: false,
-            choosing_place: false,
+            choosing: None,
             timing: Timing::Now,
             kilometres: 1.0,
             knots: None,
@@ -162,7 +170,7 @@ impl Command {
 
     fn select(&mut self, selected: Selected) {
         self.selected = selected;
-        self.choosing_place = false;
+        self.choosing = None;
         self.timing = Timing::Now;
         self.knots = None;
         self.error = None;
@@ -170,8 +178,8 @@ impl Command {
 
     /// Undo one step. Returns false if there was nothing to undo.
     pub fn cancel(&mut self) -> bool {
-        if self.choosing_place {
-            self.choosing_place = false;
+        if self.choosing.is_some() {
+            self.choosing = None;
         } else if self.map.is_open {
             self.map.close();
         } else if self.selected != Selected::Nothing || self.contact.is_some() {
@@ -305,7 +313,7 @@ impl Command {
             return;
         }
 
-        if self.choosing_place {
+        if self.choosing.is_some() {
             let Some(group) = self.selected_group() else {
                 return;
             };
@@ -317,7 +325,7 @@ impl Command {
             let place = Vec2::from(rounded(place));
             let painter = context.layer_painter(egui::LayerId::background());
             self.preview = scene.fleet.center(group).map(|center| [center, place]);
-            describe_move(&painter, scene, group, place, pointer);
+            self.describe_place(&painter, scene, group, place, pointer);
             if clicked {
                 self.choose_place(place, shift, level, scene);
             }
@@ -366,13 +374,36 @@ impl Command {
     }
 
     pub fn is_choosing_place(&self) -> bool {
-        self.choosing_place
+        self.choosing.is_some()
     }
 
-    /// The destination has been clicked. With `more`, another one follows.
+    /// Next to the cursor: what it means to click here.
+    pub fn describe_place(
+        &self,
+        painter: &egui::Painter,
+        scene: &Scene,
+        group: usize,
+        place: Vec2,
+        pointer: egui::Pos2,
+    ) {
+        match self.choosing {
+            Some(Choosing::Patrol) => describe_patrol(painter, scene, group, place, pointer),
+            _ => describe_move(painter, scene, group, place, pointer),
+        }
+    }
+
+    /// The place has been clicked. With `more`, another destination follows.
     pub fn choose_place(&mut self, place: Vec2, more: bool, level: &mut Level, scene: &mut Scene) {
+        if self.choosing == Some(Choosing::Patrol) {
+            self.choosing = None;
+            if let Some(group) = self.selected_group() {
+                let position = rounded(place);
+                self.give(group, Order::Patrol { position }, level, scene);
+            }
+            return;
+        }
         self.send(place, more, level, scene);
-        self.choosing_place = more;
+        self.choosing = more.then_some(Choosing::Destination);
     }
 
     /// Let the selected group go there, after its other orders if there are
@@ -639,6 +670,10 @@ impl Command {
             self.current_orders(ui, index, scene);
             theme::section(ui, "Orders");
             self.new_order(ui, index, level, scene);
+            if scene.fleet.has_helicopter(index) {
+                theme::section(ui, "Helicopters");
+                self.helicopters(ui, index, level, scene);
+            }
             let mut order = None;
             if scene.fleet.has_enemies() {
                 theme::section(ui, "Contacts");
@@ -781,11 +816,12 @@ impl Command {
             let big = |text: &'static str| egui::Button::new(text).min_size(size);
             let hint = "Then click where to go, on the sea or on the map. Hold Shift for several \
                         places in a row.";
-            let sail = egui::Button::selectable(self.choosing_place, "Move to...")
+            let is_choosing = self.choosing == Some(Choosing::Destination);
+            let sail = egui::Button::selectable(is_choosing, "Move to...")
                 .frame_when_inactive(true)
                 .min_size(size);
             if ui.add_sized(size, sail).on_hover_text(hint).clicked() {
-                self.choosing_place = !self.choosing_place;
+                self.choosing = (!is_choosing).then_some(Choosing::Destination);
             }
             ui.add_enabled_ui(!others.is_empty(), |ui| {
                 let menu = egui::containers::menu::MenuButton::from_button(big("Escort..."));
@@ -802,7 +838,7 @@ impl Command {
                 order = Some(Order::Stop);
             }
         });
-        if self.choosing_place {
+        if self.choosing == Some(Choosing::Destination) {
             ui.colored_label(SELECTED_COLOR, "Click where to go. Esc cancels.");
         }
 
@@ -867,6 +903,70 @@ impl Command {
         }
         if let Some(error) = &self.error {
             ui.colored_label(WARNING, error);
+        }
+    }
+
+    /// What the helicopters of the group do, and where they should patrol.
+    fn helicopters(&mut self, ui: &mut Ui, index: usize, level: &mut Level, scene: &mut Scene) {
+        let mut visit = None;
+        for helicopter in scene.fleet.helicopters_of(index) {
+            let name = helicopters::name(helicopter, &scene.fleet);
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let hint = "Bring the camera here";
+                    if helicopter.is_airborne()
+                        && ui.small_button("Look at").on_hover_text(hint).clicked()
+                    {
+                        visit = Some(helicopter.flat());
+                    }
+                });
+            });
+            let share = helicopter.fuel / helicopter.airframe.endurance;
+            let color = if share > 0.25 { theme::GOOD } else { WARNING };
+            theme::meter(ui, share, color);
+            let load = helicopter.load.iter().filter(|(_, count)| *count > 0);
+            let load = load.map(|(munition, count)| format!("{count} {}", munition.name));
+            let load = load.collect::<Vec<_>>().join(", ");
+            let load = if load.is_empty() { "no weapons" } else { &load };
+            let decoys = helicopter.decoys.iter().filter(|(_, count)| *count > 0);
+            let decoys = decoys.map(|(decoy, count)| format!(", {count} {}", decoy.name));
+            let load = format!("{load}{}", decoys.collect::<String>().to_lowercase());
+            let fuel = helicopter.fuel / 60.0;
+            let status = format!("{}, {load}, fuel for {fuel:.0} min", activity(helicopter));
+            ui.add(egui::Label::new(RichText::new(status).small()).wrap());
+        }
+        if let Some(place) = visit {
+            scene.camera.visit(place, VISIT_DISTANCE * 0.5);
+        }
+
+        let is_choosing = self.choosing == Some(Choosing::Patrol);
+        let has_patrol = scene.fleet.groups[index].patrol.is_some();
+        let mut out = scene.fleet.helicopters_of(index);
+        let can_recall = has_patrol || out.any(|helicopter| helicopter.is_out());
+        drop(out);
+        let mut recall = false;
+        ui.horizontal(|ui| {
+            let size = egui::vec2((ui.available_width() - 6.0) / 2.0, 30.0);
+            let patrol = egui::Button::selectable(is_choosing, "Patrol...")
+                .frame_when_inactive(true)
+                .min_size(size);
+            let hint = "Then click where. They look over the horizon with their radar, and search \
+                        for submarines with a sonar that they lower into the water. Everybody \
+                        with a receiver hears their radar.";
+            if ui.add_sized(size, patrol).on_hover_text(hint).clicked() {
+                self.choosing = (!is_choosing).then_some(Choosing::Patrol);
+            }
+            ui.add_enabled_ui(can_recall, |ui| {
+                let back = ui.add_sized(size, egui::Button::new("Recall"));
+                recall = back.on_hover_text("Back to their ships").clicked();
+            });
+        });
+        if is_choosing {
+            ui.colored_label(SELECTED_COLOR, "Click where to patrol. Esc cancels.");
+        }
+        if recall {
+            self.give(index, Order::Recall, level, scene);
         }
     }
 
@@ -980,7 +1080,7 @@ impl Command {
 }
 
 /// Next to the cursor: how far it is to the place under it.
-pub fn describe_move(
+fn describe_move(
     painter: &egui::Painter,
     scene: &Scene,
     group: usize,
@@ -1005,12 +1105,55 @@ pub fn describe_move(
     if scene.ground_height(place).is_some_and(|h| h > -draught) {
         text += "\nToo shallow: will stop at the nearest open water";
     }
+    cursor_text(painter, pointer, text);
+}
+
+/// Next to the cursor: how long the helicopters of the group need to this place.
+fn describe_patrol(
+    painter: &egui::Painter,
+    scene: &Scene,
+    group: usize,
+    place: Vec2,
+    pointer: egui::Pos2,
+) {
+    let Some(helicopter) = scene.fleet.helicopters_of(group).next() else {
+        return;
+    };
+    let way = place - helicopter.flat();
+    let minutes = way.length() / helicopter.airframe.speed / 60.0;
+    let kilometres = way.length() / 1000.0;
+    let mut text = format!("Patrol {kilometres:.1} km away, {:03.0}°", bearing(way));
+    text += &format!("\nabout {minutes:.0} min to get there");
+    if !helicopter.can_reach(place) {
+        text += "\nToo far: it could not come back";
+    }
+    cursor_text(painter, pointer, text);
+}
+
+fn cursor_text(painter: &egui::Painter, pointer: egui::Pos2, text: String) {
     let at = pointer + egui::vec2(16.0, 12.0);
     let font = egui::FontId::proportional(14.0);
     let text = painter.layout_no_wrap(text, font, SELECTED_COLOR);
     let back = egui::Rect::from_min_size(at, text.size()).expand(5.0);
     painter.rect_filled(back, 2.0, theme::BACK);
     painter.galley(at, text, SELECTED_COLOR);
+}
+
+fn activity(helicopter: &Helicopter) -> String {
+    let minutes = |seconds: f32| (seconds / 60.0).ceil();
+    match (helicopter.activity(), helicopter.state) {
+        (Activity::Serviced, State::Serviced(left)) => {
+            format!("Refuelling, {:.0} min", minutes(left))
+        }
+        (Activity::OnDeck | Activity::Serviced, _) => "On deck".into(),
+        (Activity::Starting, _) => "Taking off".into(),
+        (Activity::OnTheWay, _) => "On patrol".into(),
+        (Activity::Listening, _) => "Sonar in the water".into(),
+        (Activity::Attacking, _) => "Attacking".into(),
+        (Activity::Locating, _) => "Attacking, looks for the target with its sonar".into(),
+        (Activity::Evading, _) => "Evading a missile".into(),
+        (Activity::Returning, _) => "On its way back".into(),
+    }
 }
 
 /// Compass degrees.
@@ -1025,6 +1168,11 @@ pub fn order_text(order: &Order, group: usize, fleet: &Fleet) -> String {
             let way = Vec2::from(*position) - fleet.center(group).unwrap_or_default();
             let kilometres = way.length() / 1000.0;
             format!("sail {kilometres:.0} km to {:03.0}°", bearing(way))
+        }
+        Order::Patrol { position } => {
+            let way = Vec2::from(*position) - fleet.center(group).unwrap_or_default();
+            let kilometres = way.length() / 1000.0;
+            format!("patrol {kilometres:.0} km to {:03.0}°", bearing(way))
         }
         Order::Escort { group } => {
             let other = fleet.groups.get(*group);

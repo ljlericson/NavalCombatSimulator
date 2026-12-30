@@ -5,6 +5,7 @@ pub mod commander;
 pub mod damage;
 pub mod decoys;
 pub mod fire_control;
+pub mod helicopters;
 pub mod projectiles;
 pub mod random;
 pub mod scenario;
@@ -99,6 +100,13 @@ impl Battle {
     fn rehearse(&mut self, dt: f32, fleet: &mut Fleet, seabed: &Seabed) {
         let (effects, random) = (&mut self.effects, &mut self.random);
         let projectiles = &mut self.projectiles;
+        for ship in &mut fleet.ships {
+            for mount in &mut ship.equipment.mounts {
+                mount.cooldown = (mount.cooldown - dt).max(0.0);
+            }
+        }
+        let pictures = &self.pictures;
+        helicopters::update(dt, fleet, pictures, seabed, projectiles, effects, random);
         let impacts = projectiles.update(dt, fleet, seabed, &self.decoys, effects, random);
         projectiles.close_in_defence(dt, fleet, effects, random);
         for impact in impacts {
@@ -211,6 +219,19 @@ impl Battle {
             report(side, text);
         }
 
+        let answers = helicopters::update(
+            dt,
+            fleet,
+            &self.pictures,
+            seabed,
+            &mut self.projectiles,
+            &mut self.effects,
+            &mut self.random,
+        );
+        for (side, text) in answers {
+            report(side, text);
+        }
+
         let mut impacts = self.projectiles.update(
             dt,
             fleet,
@@ -229,6 +250,12 @@ impl Battle {
             match impact {
                 Impact::ShotDown { side } => {
                     report(side.other(), "Missile shot down".into());
+                }
+                Impact::Aircraft { id, side } => {
+                    report(side.other(), "Enemy helicopter shot down".into());
+                    if let Some(text) = helicopters::shot_down(id, fleet, &mut self.effects) {
+                        report(side, text);
+                    }
                 }
                 Impact::Ship {
                     ship: index,
@@ -395,6 +422,27 @@ pub mod tests {
         fleet
     }
 
+    /// The same, but the destroyer can take a Seahawk along, armed like this.
+    pub fn hunt_from_the_air(distance: f32, loadout: Option<&str>) -> Fleet {
+        let mut fleet = hunt(distance);
+        board(&mut fleet, 0, loadout);
+        fleet
+    }
+
+    /// Turn a ship into a Hobart with a Seahawk.
+    pub fn board(fleet: &mut Fleet, index: usize, loadout: Option<&str>) {
+        let catalog = Catalog::load().0;
+        let definition = &catalog.ships["hobart"];
+        let place = fleet.ships[index].position;
+        let mut ship = Ship::new(Hull::new(definition), index, place, 0.0, &CALM);
+        ship.equipment = catalog.arsenal.equip(definition, None).unwrap();
+        let airframe = catalog.arsenal.arm(&catalog.aircraft["seahawk"], loadout);
+        let airframe = std::rc::Rc::new(airframe.unwrap());
+        let helicopter = helicopters::Helicopter::new(airframe, index, &ship);
+        fleet.helicopters.push(helicopter);
+        fleet.ships[index] = ship;
+    }
+
     /// One against one.
     pub fn duel(distance: f32) -> Fleet {
         fleets(1, distance)
@@ -432,12 +480,12 @@ pub mod tests {
             }
         }
 
-        fn ask(&self) -> Option<fire_control::Request> {
+        pub fn ask(&self) -> Option<fire_control::Request> {
             let mut requests = self.battle.fire.requests.iter();
             requests.find(|r| r.side == Side::Ally).cloned()
         }
 
-        fn rounds(&self, ship: usize, munition: &str) -> u32 {
+        pub fn rounds(&self, ship: usize, munition: &str) -> u32 {
             self.fleet.ships[ship].equipment.rounds(munition)
         }
     }
@@ -515,6 +563,62 @@ pub mod tests {
         let defended = hits(true, 4);
         assert!(undefended > 2.8, "{undefended}");
         assert!(defended < undefended * 0.4, "{defended}");
+    }
+
+    /// How many of 8 Harpoons get through to a Type 054A that has nothing but
+    /// its launchers with so many rounds each against them, and how many rounds that takes.
+    fn against_ciws(rounds: u32) -> (f32, f32) {
+        let catalog = Catalog::load().0;
+        let mut definition = catalog.ships["type_054a"].clone();
+        definition
+            .weapons
+            .retain(|weapon| weapon.mount == "hq10_launcher");
+        assert_eq!(definition.weapons.len(), 2);
+        for weapon in &mut definition.weapons {
+            weapon.load = [("hq10".to_string(), rounds)].into();
+        }
+        let (mut through, mut used) = (0, 0);
+        for seed in 1..=12 {
+            let mut fleet = duel(12_000.0);
+            let place = fleet.ships[1].position;
+            // Coming in from the side, from ahead, and in between.
+            let heading = seed as f32 * 0.3;
+            let mut ship = Ship::new(Hull::new(&definition), 1, place, heading, &CALM);
+            ship.equipment = catalog.arsenal.equip(&definition, None).unwrap();
+            ship.hull.displacement = 1e9; // can't be hurt
+            fleet.ships[1] = ship;
+            let mut game = Game::new(fleet, seed);
+            order(&mut game.fleet, 0, "radar active");
+            order(&mut game.fleet, 1, "radar active");
+            for i in 0..8 {
+                let target = projectiles::Target::Ship {
+                    aim: place,
+                    velocity: Vec2::ZERO,
+                    locked: Some(1),
+                };
+                let from = Vec3::new(0.0, 15.0, i as f32 * 60.0);
+                let missiles = &mut game.battle.projectiles;
+                let harpoon = catalog.arsenal.munition("harpoon");
+                let random = &mut Random::new(seed * 100 + i);
+                missiles.launch(Side::Ally, 0, harpoon, from, Vec3::X, target, random);
+            }
+            for _ in 0..90 * 30 {
+                for event in game.step() {
+                    let hit = matches!(&event, GameEvent::Report { text } if text.contains("hit contact") || text.contains("was hit"));
+                    through += u32::from(hit);
+                }
+            }
+            used += rounds * 2 - game.rounds(1, "hq10");
+        }
+        (through as f32 / 12.0, used as f32 / 12.0)
+    }
+
+    #[test]
+    fn missiles_of_the_last_line_of_defence_need_no_approval() {
+        let (nothing, _) = against_ciws(0);
+        let (through, used) = against_ciws(18);
+        assert!(through < nothing * 0.75, "{through} of {nothing}");
+        assert!((2.0..30.0).contains(&used), "{used}");
     }
 
     #[test]

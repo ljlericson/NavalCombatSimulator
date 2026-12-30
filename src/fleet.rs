@@ -8,6 +8,7 @@ use std::{
 
 use glam::Vec2;
 
+use crate::combat::helicopters::Helicopter;
 use crate::data::{GroupRole, Level, ShipClass, Side};
 use crate::navigation::{Chart, Seabed};
 use crate::orders::{Department, Depth, Order, RadarMode, SonarMode, direction};
@@ -43,6 +44,8 @@ const CATCH_UP: f32 = 90.0;
 pub struct Fleet {
     pub ships: Vec<Ship>,
     pub groups: Vec<Group>,
+    /// On the decks of the ships, or in the air.
+    pub helicopters: Vec<Helicopter>,
     /// Seconds until each ship looks out for others again.
     lookout: Vec<f32>,
 }
@@ -67,6 +70,11 @@ pub struct Group {
     pub attack: Option<u32>,
     /// A chaff screen was ordered, but not fired yet.
     pub screen: bool,
+    /// Where its helicopters should look around.
+    pub patrol: Option<Vec2>,
+    /// The commander wants the helicopters on deck, so they don't start on their
+    /// own on automatic.
+    pub grounded: bool,
     queues: BTreeMap<Department, Queue>,
 }
 
@@ -99,6 +107,8 @@ impl Group {
             automatic: false,
             attack: None,
             screen: false,
+            patrol: None,
+            grounded: false,
             queues: BTreeMap::new(),
         }
     }
@@ -144,6 +154,7 @@ impl Fleet {
         Self {
             ships,
             groups,
+            helicopters: Vec::new(),
             lookout,
         }
     }
@@ -235,6 +246,19 @@ impl Fleet {
         let members = self.groups.get(group).map(|group| &group.members);
         let mut members = members.into_iter().flatten();
         members.any(|&ship| self.ships[ship].hull.class == class)
+    }
+
+    /// The helicopters of a group's ships that are still there.
+    pub fn helicopters_of(&self, group: usize) -> impl Iterator<Item = &Helicopter> {
+        let members = self.groups.get(group).map(|group| &group.members);
+        self.helicopters.iter().filter(move |helicopter| {
+            let is_member = members.is_some_and(|members| members.contains(&helicopter.home));
+            is_member && !helicopter.is_lost()
+        })
+    }
+
+    pub fn has_helicopter(&self, group: usize) -> bool {
+        self.helicopters_of(group).next().is_some()
     }
 
     /// Is there nothing but submarines in the group?
@@ -333,6 +357,7 @@ impl Fleet {
                 self.begin(group, &Order::Stop)
             }
             Some(Order::Attack { .. }) => self.begin(group, &Order::CeaseFire),
+            Some(Order::Patrol { .. }) => self.begin(group, &Order::Recall),
             _ => {}
         }
     }
@@ -351,6 +376,9 @@ impl Fleet {
         }
         if when == When::Now && order == Order::CeaseFire {
             self.groups[group].queues.remove(&Department::Weapons);
+        }
+        if when == When::Now && order == Order::Recall {
+            self.groups[group].queues.remove(&Department::Air);
         }
         // Changing speed shouldn't end the move it is meant for.
         if when == When::Now && order.is_instant() {
@@ -429,6 +457,26 @@ impl Fleet {
             Order::Automatic { on } => self.groups[group].automatic = on,
             Order::Escort { .. } => {} // see `keep_stations`
             Order::ChaffScreen => self.groups[group].screen = true,
+            Order::Patrol { position } => {
+                self.groups[group].patrol = Some(position.into());
+                self.groups[group].grounded = false;
+                self.break_off_strikes(group);
+            }
+            Order::Recall => {
+                self.groups[group].patrol = None;
+                self.groups[group].grounded = true;
+                self.break_off_strikes(group);
+            }
+        }
+    }
+
+    /// The last order counts, also for helicopters that are on an attack.
+    fn break_off_strikes(&mut self, group: usize) {
+        let members = &self.groups[group].members;
+        for helicopter in &mut self.helicopters {
+            if members.contains(&helicopter.home) {
+                helicopter.strike = None;
+            }
         }
     }
 
@@ -446,7 +494,10 @@ impl Fleet {
             | Order::TowedSonar { .. }
             | Order::Dive { .. }
             | Order::Automatic { .. }
+            | Order::Recall
             | Order::ChaffScreen => order.is_instant(),
+            // Until they are called back.
+            Order::Patrol { .. } => !self.has_helicopter(group),
             Order::Escort { group: other } => !self.can_escort(group, *other),
             Order::Stop => ships.all(|ship| ship.speed < 0.1),
         }
@@ -507,8 +558,9 @@ impl Fleet {
                     let wanted = velocity.length() + gap.dot(forward) / CATCH_UP;
                     wanted.clamp(velocity.length() * 0.4, state.hull.max_speed)
                 };
-                let going_to = state.route().last().copied().or(state.wants_route());
-                let off = going_to.unwrap_or(state.position).distance(goal);
+                // Not where its route ends: that is somewhere else if the station
+                // is on land, and it would look for a new one all the time.
+                let off = state.sent_to().unwrap_or(state.position).distance(goal);
                 if off > ESCORT_SLACK {
                     state.sail_to(goal);
                 }
@@ -615,7 +667,7 @@ impl Fleet {
         }
         for index in 0..self.ships.len() {
             if self.is_place_taken(index) {
-                self.ships[index].stop();
+                self.ships[index].settle_for_this();
             }
             let ship = &self.ships[index];
             let chart = (!ship.is_idle()).then(|| chart_for(ship, seabed)).flatten();
@@ -810,6 +862,7 @@ mod tests {
             class: ShipClass::Warship,
             noise: 1.0,
             dive: None,
+            flight_deck: None,
         };
         let ships = positions
             .iter()
@@ -899,6 +952,7 @@ mod tests {
             position: [0.0, 0.0],
             heading: 0.0,
             loadout: None,
+            helicopter: None,
             group: Some(group.into()),
         };
         let mut level = Level::default();
@@ -920,6 +974,28 @@ mod tests {
         fleet.set_groups(&level);
         assert_eq!(fleet.groups[0].name, "Group 2");
         assert!(fleet.ships[0].is_idle() && fleet.group_of(1) == Some(0));
+    }
+
+    #[test]
+    fn escorts_dont_look_for_a_way_onto_land_all_the_time() {
+        // Next to the wall, so that some of the places around the convoy are in it.
+        let mut fleet = fleet(&[[-600.0, 0.0], [-900.0, 1500.0], [-1500.0, 1500.0]]);
+        fleet.groups = vec![
+            Group::new("Convoy".into(), 14.0, vec![0]),
+            Group::new("Escort".into(), 20.0, vec![1, 2]),
+        ];
+        let mut seabed = crate::navigation::tests::walled();
+        fleet.give(1, "escort group 1".parse().unwrap(), When::Now);
+        let mut searches = 0;
+        for _ in 0..6000 {
+            fleet.update(0.1, &mut seabed, &CALM);
+            let waiting = fleet
+                .ships
+                .iter()
+                .filter(|ship| ship.wants_route().is_some());
+            searches += waiting.count();
+        }
+        assert!(searches < 20, "{searches}");
     }
 
     #[test]

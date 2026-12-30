@@ -46,5 +46,17 @@
       "color": [36, 54, 40], "coverage": 0.15, "spacing": 14, "height": 9, "roundness": 0.1,
       "min_altitude": 6, "max_altitude": 200, "max_slope": 28
     }
+  },
+  "fiordland": {
+    "name": "Fiordland",
+    "beach": { "color": [108, 104, 94], "up_to": 3 },
+    "lowland": { "color": [58, 70, 42], "up_to": 850 },
+    "highland": { "color": [120, 112, 74], "up_to": 1650 },
+    "peak_color": [236, 241, 246],
+    "rock": { "color": [96, 94, 90], "min_slope": 46 },
+    "foliage": {
+      "color": [36, 56, 32], "coverage": 0.85, "spacing": 12, "height": 14, "roundness": 0.9,
+      "min_altitude": 3, "max_altitude": 950, "max_slope": 54
+    }
   }
 }

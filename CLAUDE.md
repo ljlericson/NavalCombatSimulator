@@ -33,9 +33,10 @@ cargo fmt                                            # default settings; keep th
 The owner decided these. Check new features against them, and ask before you break one.
 
 - **The player is a commander, and ships ask before they fire.** Only CIWS, chaff and flares
-  act alone. Everything else goes through a `Request` in `combat/fire_control.rs`, which the
-  player approves, changes or declines. Groups on automatic may also shoot down missiles
-  without asking, but never attack without permission.
+  act alone, also where the CIWS fires missiles (`Role::PointDefence`). Everything else,
+  including the weapons of helicopters, goes through a `Request` in
+  `combat/fire_control.rs`, which the player approves, changes or declines. Groups on automatic may also shoot down missiles
+  and send helicopters on patrol without asking, but never attack without permission.
 - **Fog of war has no exceptions.** Never let the player see, hear, select or command more
   than their side knows. That includes menus, messages, the map, the camera and the music,
   not only the 3D view. Use `Battle::picture(side)`, `Scene::has_fog`, `Scene::may_command`
@@ -126,6 +127,13 @@ y is up, with the sea at 0. A `Vec2` on the map is `(x, z)`. Heading 0 is north,
   `assets/ships/<name>/ship.json`. Name its creator in `CREDITS` in `src/intro.rs` (a test
   checks this) and in the README.
 - **Any other asset from somebody else:** credit it in the same two places.
+- **An aircraft:** `assets/aircraft/<name>/aircraft.json`; `combat/helicopters.rs` flies it.
+  The last order counts: a patrol or recall also breaks off its attack.
+  Ships need a `flight_deck` to carry one. Every missile in flight is drawn with the model in
+  `assets/models/missile`, scaled to the munition's `length`.
+- **Land:** `import-terrain`, see the README. Look at the result from the sea: the source
+  data has mistakes. `fiordland` was corrected by hand, so don't import it again
+  (`assets/terrain/ATTRIBUTION.md` says what was wrong).
 - **A weapon:** `assets/weapons.json` describes munitions and the mounts that fire them. Each
   `ship.json` lists which mounts the ship has and what is in them.
 - **A game mode:** a combination of goals, see `Mode::battle` in `combat/scenario.rs`.
@@ -136,6 +144,6 @@ y is up, with the sea at 0. A `Vec2` on the map is `(x, z)`. Heading 0 is north,
 
 ## Planned
 
-More ships, aircraft and carriers; a better interface for the level editor; original music
+More ships and aircraft, carriers; a better interface for the level editor; original music
 and its producer's logo in the intro; perhaps a small local language model that picks the
 enemy's plan from a short list, while the rules still carry it out.
