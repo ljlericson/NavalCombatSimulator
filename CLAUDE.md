@@ -110,6 +110,9 @@ y is up, with the sea at 0. A `Vec2` on the map is `(x, z)`. Heading 0 is north,
   `sea_ripple.wgsl`; `FrameUniform`, `NearbyUniform` and `LampUniform` in `shader.rs` with
   `Frame`, `Nearby` and `Lamp` in `common.wgsl`; `Puff` and `Sprite` in `effects_renderer.rs`
   with `smoke_shape.wgsl` and `sprites.wgsl`; the constants in `rain.rs` with `rain.wgsl`.
+- **Models are drawn from both sides**, because nearly all of them ask for it. The loader turns
+  each triangle to where its normals point (`turn_to_normals`), and `default.wgsl` lights the
+  side that is seen. If a part looks inside out, look there; don't change the model.
 - **Depth is reversed:** 1 is close to the camera, 0 is infinitely far away.
 - egui may run the interface closure more than once per frame. Collect what the player did
   the way `show_game` does, so that a second run doesn't lose it.

@@ -65,7 +65,11 @@ pub fn load(path: &Path) -> anyhow::Result<ModelData> {
         "gltf" | "glb" => gltf::load(path),
         _ => bail!("unsupported format '{extension}' (expected obj, fbx, gltf, glb, stl or ply)"),
     }?;
-    Ok(data.merged())
+    let mut data = data.merged();
+    for mesh in &mut data.meshes {
+        mesh.turn_to_normals();
+    }
+    Ok(data)
 }
 
 impl ModelData {
@@ -162,6 +166,21 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 }
 
 impl MeshData {
+    /// Make the front of every triangle the side that its normals point to. Programs
+    /// disagree about which side that is once a part is mirrored, but the normals are
+    /// right.
+    fn turn_to_normals(&mut self) {
+        for triangle in self.indices.as_chunks_mut::<3>().0 {
+            let [a, b, c] = triangle.map(|i| &self.vertices[i as usize]);
+            let [from, to, other] = [a, b, c].map(|v| Vec3::from(v.position));
+            let front = (to - from).cross(other - from);
+            let normal: Vec3 = [a, b, c].map(|v| Vec3::from(v.normal)).iter().sum();
+            if front.dot(normal) < 0.0 {
+                triangle.swap(1, 2);
+            }
+        }
+    }
+
     /// A coarse version to look at from far away: all corners within a cell of
     /// this size become one, and triangles that get lost that way are dropped.
     /// Corners that face in different directions stay apart, or sharp edges
@@ -249,6 +268,18 @@ mod tests {
             indices: tiles.collect(),
             material: 0,
         }
+    }
+
+    #[test]
+    fn triangles_are_turned_to_where_their_normals_point() {
+        let right = tiles(2);
+        let mut mesh = tiles(2);
+        for triangle in mesh.indices.as_chunks_mut::<3>().0.iter_mut().step_by(2) {
+            triangle.swap(1, 2);
+        }
+        assert_ne!(mesh.indices, right.indices);
+        mesh.turn_to_normals();
+        assert_eq!(mesh.indices, right.indices);
     }
 
     #[test]

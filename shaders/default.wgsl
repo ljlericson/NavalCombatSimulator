@@ -44,10 +44,11 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 }
 
 @fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4f {
+fn fs_main(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4f {
     let texel = textureSample(diffuse_texture, diffuse_sampler, in.uv);
     var color = texel.rgb * in.color;
-    let normal = normalize(in.normal);
+    // Thin plates are seen from behind too, and some parts are built inside out.
+    let normal = normalize(select(-in.normal, in.normal, is_front));
     let position = in.world_position;
     let view = normalize(frame.camera_position - position);
 

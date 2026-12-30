@@ -249,10 +249,12 @@ pub fn model_pipeline(
         ],
         &[Some(Vertex::layout())],
         target_format,
+        None, // nearly all models ask for both sides, and some have holes without
     )
 }
 
 /// A pipeline for opaque things made of triangles, sorted by the depth buffer.
+/// Triangles that turn the side `cull` to the camera are left out.
 pub fn solid_pipeline(
     device: &wgpu::Device,
     label: &str,
@@ -260,6 +262,7 @@ pub fn solid_pipeline(
     layouts: &[Option<&wgpu::BindGroupLayout>],
     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     target_format: wgpu::TextureFormat,
+    cull: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
     let depth = wgpu::DepthStencilState {
         format: Texture::DEPTH_FORMAT,
@@ -270,7 +273,6 @@ pub fn solid_pipeline(
         bias: Default::default(),
     };
     // Front faces are counter-clockwise, which is also wgpu's default.
-    let cull = Some(wgpu::Face::Back);
     let target = target_format.into();
     pipeline(
         device,

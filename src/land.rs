@@ -229,6 +229,7 @@ impl LandRenderer {
             &bind_group_layouts,
             &[Some(patch_layout)],
             target_format,
+            Some(wgpu::Face::Back),
         );
         let foliage = shader::solid_pipeline(
             device,
@@ -237,6 +238,7 @@ impl LandRenderer {
             &bind_group_layouts,
             &[],
             target_format,
+            Some(wgpu::Face::Back),
         );
         Self {
             terrain,

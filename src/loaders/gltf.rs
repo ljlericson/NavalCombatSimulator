@@ -151,12 +151,12 @@ impl Importer {
         indices.truncate(indices.len() / 3 * 3);
 
         if normals.is_none() {
-            generate_normals(&mut vertices, &indices);
-        }
-        if world.determinant() < 0.0 {
-            for triangle in indices.as_chunks_mut::<3>().0 {
-                triangle.swap(1, 2);
+            if world.determinant() < 0.0 {
+                for triangle in indices.as_chunks_mut::<3>().0 {
+                    triangle.swap(1, 2);
+                }
             }
+            generate_normals(&mut vertices, &indices);
         }
 
         self.data.meshes.push(MeshData {

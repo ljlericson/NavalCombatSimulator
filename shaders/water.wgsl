@@ -7,6 +7,8 @@
 const HIT_STEPS = 6;
 // Ships and explosions don't raise the water by more than this. Metres.
 const HIGHEST_STIR = 8.0;
+// Metres. No ship is longer than this.
+const LONGEST_HULL = 400.0;
 
 const WATER_DEEP = vec3f(0.012, 0.075, 0.115);
 const WATER_CREST = vec3f(0.03, 0.17, 0.18);
@@ -221,8 +223,10 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     let position = camera + direction * distance;
     let place = position.xz;
     let stir = stirred(place, footprint);
-    if stir.g > 0.6 {
-        discard; // inside a hull
+    // Inside a hull. The shape cut out is simpler than the ship, so there has to be
+    // something of it behind the surface, or there would be holes in the sea.
+    if stir.g > 0.6 && solid - distance < LONGEST_HULL {
+        discard;
     }
     let squall = squalls(place);
     let wind = length(frame.wind);
