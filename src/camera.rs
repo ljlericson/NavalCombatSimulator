@@ -87,6 +87,11 @@ impl Camera {
         self.position.y -= depth;
     }
 
+    /// Stay this far from something, with it in the middle of the view.
+    pub fn orbit(&mut self, target: Vec3, distance: f32) {
+        self.position = target - self.forward() * distance;
+    }
+
     /// The spot on the sea in the middle of the view, or one some way ahead if
     /// the camera isn't looking down at the sea.
     pub fn sea_in_view(&self) -> Vec2 {

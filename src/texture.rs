@@ -111,13 +111,6 @@ impl Texture {
         Self { view, sampler }
     }
 
-    /// A square texture that holds numbers from 0 to 1 instead of colours.
-    pub fn numbers(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[u8], side: u32) -> Self {
-        let wrap = [wgpu::AddressMode::ClampToEdge; 2];
-        let format = wgpu::TextureFormat::Rgba8Unorm;
-        Self::with_format(device, queue, pixels, side, side, wrap, format)
-    }
-
     pub fn depth(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("depth texture"),

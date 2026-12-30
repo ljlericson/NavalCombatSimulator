@@ -15,7 +15,7 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
     // Texture rows run downwards, clip space runs upwards.
     let ground = frame.shadow_center + in.ndc * vec2f(0.5, -0.5) * frame.shadow_size;
     let start = vec3f(ground.x, frame.cloud_bottom, ground.y);
-    let path = frame.sun_direction / max(frame.sun_direction.y, 0.05) * thickness();
+    let path = frame.light_direction / max(frame.light_direction.y, 0.05) * thickness();
 
     var total = 0.0;
     for (var i = 0; i < STEPS; i++) {

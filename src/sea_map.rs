@@ -120,7 +120,7 @@ impl Marks {
             device,
             label,
             source,
-            &[Some(&layouts.frame), Some(&layouts.frame)],
+            &[Some(&layouts.frame), Some(&layouts.uniform)],
             &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<T>() as wgpu::BufferAddress,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -215,7 +215,7 @@ impl SeaMap {
                     array_layer_count: Some(1),
                     ..Default::default()
                 }),
-                layer: shader::bind_group(device, "sea map layer", &layouts.frame, &layer),
+                layer: shader::bind_group(device, "sea map layer", &layouts.uniform, &layer),
                 buffer,
             }
         });

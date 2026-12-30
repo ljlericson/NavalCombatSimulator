@@ -1,0 +1,23 @@
+{
+  "name": "Boeing P-8A Poseidon",
+  "short_name": "Poseidon",
+  "airbase": true,
+  "model": "../../models/boeing_p-8_poseidon/scene.gltf",
+  "hidden": [
+    [[-0.56, -1.5, -15.6], [0.56, 0.45, -13.85]],
+    [[2.3, -1.7, -0.15], [3.9, 1.0, 1.05]],
+    [[-3.9, -1.7, -0.15], [-2.3, 1.0, 1.05]]
+  ],
+  "max_speed": 490,
+  "endurance": 240,
+  "turnaround": 15,
+  "radar": { "name": "AN/APY-10", "range": 300000, "pictures": 150000 },
+  "buoys": { "name": "AN/SSQ-53 DIFAR", "range": 22000, "count": 120, "life": 240 },
+  "load": { "mk54": 5, "harpoon": 2 },
+  "load_name": "Patrol",
+  "loadouts": [
+    { "name": "Strike", "load": { "mk54": 2, "harpoon": 4 } }
+  ],
+  "decoys": { "chaff": 40, "flare": 40 },
+  "cost": 8
+}

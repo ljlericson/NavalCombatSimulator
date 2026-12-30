@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use glam::{Vec2, Vec3};
 
+use crate::combat::planes::{ITSELF, Plane};
 use crate::combat::projectiles::{Projectiles, Target, on_ship};
 use crate::combat::random::Random;
 use crate::combat::sensors::{self, Contact, Picture, Source};
@@ -37,19 +38,30 @@ const ROCKETS_WASTED: f32 = 5000.0;
 const PREPARATION: f32 = 3.0;
 /// Seconds without missiles after which an attack is over.
 const ALL_CLEAR: f32 = 15.0;
-/// Metres from which helicopters are worth an interceptor.
+/// Metres from which helicopters and planes are worth an interceptor.
 const AIRCRAFT_REACH: f32 = 40_000.0;
-/// How well the position of a submarine has to be known for a helicopter, which
-/// can look for it with its own sonar.
+pub const PLANE_REACH: f32 = 70_000.0;
+/// How well the position of a submarine has to be known for an aircraft, which
+/// can look for it itself.
 const AIR_SEARCH: f32 = 5000.0;
+
+/// Who fires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carrier {
+    #[default]
+    Ships,
+    /// Those of the group.
+    Helicopters,
+    /// The one from the airbase, which can help all groups.
+    Plane,
+}
 
 /// Fire this many of these. For defence the number is per incoming missile.
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub munition: Rc<Munition>,
     pub count: u32,
-    /// Let a helicopter do it.
-    pub by_air: bool,
+    pub by: Carrier,
 }
 
 impl Plan {
@@ -57,7 +69,7 @@ impl Plan {
         Self {
             munition: munition.clone(),
             count,
-            by_air: false,
+            by: Carrier::Ships,
         }
     }
 }
@@ -68,7 +80,7 @@ pub enum Purpose {
     Attack { contact: u32 },
     /// The ids of incoming missiles that nothing has been fired at.
     Defence { threats: Vec<u32> },
-    /// Shoot down an enemy helicopter, by its id among the projectiles.
+    /// Shoot down an enemy aircraft, by its id among the projectiles.
     Aircraft { id: u32 },
 }
 
@@ -77,6 +89,7 @@ pub enum Purpose {
 pub struct Request {
     pub id: u32,
     pub side: Side,
+    /// `ITSELF` if the plane from the airbase asks.
     pub group: usize,
     pub purpose: Purpose,
     /// The first one is what the ships recommend. Never empty.
@@ -196,19 +209,38 @@ impl FireControl {
     ) -> Option<String> {
         let index = self.requests.iter().position(|r| r.id == id)?;
         let request = self.requests.remove(index);
-        let name = fleet.groups.get(request.group)?.name.clone();
+        let is_plane = request.group == ITSELF;
+        let name = match is_plane {
+            true => fleet.plane_of(request.side)?.airframe.name.clone(),
+            false => fleet.groups.get(request.group)?.name.clone(),
+        };
         let mut fired = 0;
         match request.purpose {
             Purpose::Attack { contact } => {
                 let target = picture.contact(contact)?;
-                self.engaged.push((request.group, contact));
-                if plan.by_air {
+                if !is_plane {
+                    self.engaged.push((request.group, contact));
+                }
+                if plan.by != Carrier::Ships {
                     let place = target.position;
-                    let count = send_helicopters(request.group, plan, contact, place, fleet);
+                    let (who, count) = match plan.by {
+                        Carrier::Plane => {
+                            let count = send_plane(&request, plan, contact, fleet);
+                            ("patrol plane", count)
+                        }
+                        _ => {
+                            let group = request.group;
+                            let count = send_helicopters(group, plan, contact, place, fleet);
+                            ("helicopter", count)
+                        }
+                    };
                     return Some(match count {
-                        0 => format!("{name}: no helicopter can do that any more"),
+                        _ if is_plane && count > 0 => {
+                            format!("{name}: attacking with {count} {}", plan.munition.name)
+                        }
+                        0 => format!("{name}: no {who} can do that any more"),
                         _ => format!(
-                            "{name}: helicopter on its way with {count} {}",
+                            "{name}: {who} on its way with {count} {}",
                             plan.munition.name
                         ),
                     });
@@ -259,6 +291,8 @@ impl FireControl {
             Purpose::Attack { .. } => {
                 if let Some(group) = fleet.groups.get_mut(request.group) {
                     group.attack = None;
+                } else if let Some(plane) = fleet.plane_of_mut(request.side) {
+                    plane.cease_fire();
                 }
             }
             Purpose::Defence { threats } => self.refused.extend(threats),
@@ -320,6 +354,7 @@ impl FireControl {
         let mut reports = Vec::new();
         self.refused.retain(|id| projectiles.get(*id).is_some());
         self.plan_attacks(fleet, pictures, &mut reports);
+        self.plan_air_attacks(fleet, pictures, &mut reports);
         self.plan_defence(dt, fleet, projectiles);
         self.plan_air_defence(fleet, projectiles);
         steer_torpedoes(fleet, pictures, projectiles);
@@ -340,6 +375,10 @@ impl FireControl {
             group.is_some_and(|group| group.attack == Some(contact))
         };
         self.requests.retain(|request| match request.purpose {
+            Purpose::Attack { contact } if request.group == ITSELF => {
+                let plane = fleet.plane_of(request.side);
+                plane.is_some_and(|plane| plane.attack == Some(contact))
+            }
             Purpose::Attack { contact } => wanted(request.group, contact),
             Purpose::Defence { .. } | Purpose::Aircraft { .. } => true,
         });
@@ -364,7 +403,10 @@ impl FireControl {
             };
             if self.engaged.contains(&(index, id)) {
                 let mut helicopters = fleet.helicopters_of(index);
+                let plane = fleet.plane_of(side).and_then(|plane| plane.strike.as_ref());
+                let plane_is_busy = plane.is_some_and(|s| s.group == index && s.contact == id);
                 let busy = self.guns.iter().any(|order| order.group == index)
+                    || plane_is_busy
                     || helicopters.any(|h| h.strike.as_ref().is_some_and(|s| s.contact == id))
                     || self.launches.iter().any(|launch| {
                         launch.target == LaunchTarget::Contact(id) && members.contains(&launch.ship)
@@ -416,6 +458,60 @@ impl FireControl {
                 id: self.last_id,
                 side,
                 group: index,
+                purpose: Purpose::Attack { contact: id },
+                options,
+                age: 0.0,
+                time_left: None,
+            });
+        }
+    }
+
+    /// The same for planes that were ordered to attack.
+    fn plan_air_attacks(
+        &mut self,
+        fleet: &mut Fleet,
+        pictures: &[Picture; 2],
+        reports: &mut Vec<(Side, String)>,
+    ) {
+        for plane in &mut fleet.planes {
+            let Some(id) = plane.attack.filter(|_| plane.strike.is_none()) else {
+                continue;
+            };
+            let side = plane.side;
+            let asked = self.requests.iter().position(|r| {
+                let is_attack = matches!(r.purpose, Purpose::Attack { contact } if contact == id);
+                is_attack && r.group == ITSELF && r.side == side
+            });
+            let contact = pictures[side as usize].contact(id);
+            let options = contact.map_or(Vec::new(), |contact| plane_options(plane, contact));
+            if options.is_empty() {
+                let name = &plane.airframe.name;
+                let text = match contact {
+                    None => format!("{name}: contact {id} is lost"),
+                    Some(_) if plane.load.iter().all(|(_, count)| *count == 0) => {
+                        format!("{name} has no weapons left")
+                    }
+                    Some(contact) if contact.class == Some(ShipClass::Submarine) => {
+                        format!("{name} can't drop torpedoes on contact {id} yet")
+                    }
+                    Some(_) => format!("{name} has nothing to attack contact {id} with"),
+                };
+                reports.push((side, text));
+                plane.cease_fire();
+                if let Some(asked) = asked {
+                    self.requests.remove(asked);
+                }
+                continue;
+            }
+            if let Some(asked) = asked {
+                self.requests[asked].options = options;
+                continue;
+            }
+            self.last_id += 1;
+            self.requests.push(Request {
+                id: self.last_id,
+                side,
+                group: ITSELF,
                 purpose: Purpose::Attack { contact: id },
                 options,
                 age: 0.0,
@@ -525,7 +621,7 @@ impl FireControl {
         }
     }
 
-    /// Groups ask before they shoot at a helicopter of the other side.
+    /// Groups ask before they shoot at an aircraft of the other side.
     fn plan_air_defence(&mut self, fleet: &Fleet, projectiles: &Projectiles) {
         let mut wanted: Vec<(usize, u32, Vec<Plan>)> = Vec::new();
         for target in projectiles.flying.iter().filter(|p| p.is_aircraft()) {
@@ -537,12 +633,16 @@ impl FireControl {
                 continue;
             }
             let place = target.flat();
+            let worth_it = match target.is_plane() {
+                true => PLANE_REACH,
+                false => AIRCRAFT_REACH,
+            };
             let reach = |ship: usize| {
                 let ship = &fleet.ships[ship];
                 let (range, antenna) = interceptor_reach(ship)?;
                 let sight = sensors::horizon(antenna, target.position.y.max(1.0));
                 let distance = ship.position.distance(place);
-                (distance < range.min(sight).min(AIRCRAFT_REACH)).then_some(distance)
+                (distance < range.min(sight).min(worth_it)).then_some(distance)
             };
             let groups = fleet.groups.iter().enumerate();
             let nearest = groups
@@ -837,6 +937,17 @@ fn send_helicopters(
     plan.count - left
 }
 
+/// The same for the plane of their side.
+fn send_plane(request: &Request, plan: &Plan, contact: u32, fleet: &mut Fleet) -> u32 {
+    let plane = fleet.plane_of_mut(request.side);
+    let Some(plane) = plane.filter(|plane| plane.can_attack(&plan.munition)) else {
+        return 0;
+    };
+    let count = plane.rounds(&plan.munition.id).min(plan.count);
+    plane.attack(request.group, contact, plan.munition.clone(), count);
+    count
+}
+
 /// Whoever fired a torpedo tells it where the target is now.
 fn steer_torpedoes(fleet: &Fleet, pictures: &[Picture; 2], projectiles: &mut Projectiles) {
     for torpedo in &mut projectiles.flying {
@@ -903,31 +1014,56 @@ pub fn available(fleet: &Fleet, group: usize, role: Role, place: Vec2) -> Vec<(R
     found
 }
 
-/// What the helicopters of a group could do about a contact.
-fn air_options(fleet: &Fleet, group: usize, contact: &Contact) -> Vec<Plan> {
+/// Can an aircraft use this against a contact that is known this well?
+fn suits(munition: &Munition, contact: &Contact) -> bool {
     let is_submarine = contact.class == Some(ShipClass::Submarine);
-    let mut found: Vec<(Rc<Munition>, u32)> = Vec::new();
+    match munition.role {
+        Role::Torpedo => is_submarine && contact.error < AIR_SEARCH,
+        _ => !is_submarine && contact.error < munition.seeker_range,
+    }
+}
+
+/// What the plane of a side could do about a contact.
+fn plane_options(plane: &Plane, contact: &Contact) -> Vec<Plan> {
+    let load = plane.load.iter();
+    load.filter(|(munition, _)| suits(munition, contact) && plane.can_attack(munition))
+        .map(|(munition, count)| {
+            let most = match munition.role {
+                Role::AntiShip => 4,
+                _ => 2,
+            };
+            Plan {
+                by: Carrier::Plane,
+                ..Plan::new(munition, (*count).min(most))
+            }
+        })
+        .collect()
+}
+
+/// What helicopters of the group and the plane of its side could do about a
+/// contact.
+fn air_options(fleet: &Fleet, group: usize, contact: &Contact) -> Vec<Plan> {
+    let mut found: Vec<Plan> = Vec::new();
     for helicopter in fleet.helicopters_of(group) {
         let home = fleet.ships[helicopter.home].position;
         for (munition, count) in &helicopter.load {
-            let known = match munition.role {
-                Role::Torpedo => is_submarine && contact.error < AIR_SEARCH,
-                _ => !is_submarine && contact.error < munition.seeker_range,
-            };
-            if !known || !helicopter.can_attack(munition, contact.position, home) {
+            let can_do =
+                suits(munition, contact) && helicopter.can_attack(munition, contact.position, home);
+            if !can_do {
                 continue;
             }
-            match found.iter_mut().find(|(m, _)| m.id == munition.id) {
-                Some((_, total)) => *total += count,
-                None => found.push((munition.clone(), *count)),
+            match found.iter_mut().find(|p| p.munition.id == munition.id) {
+                Some(plan) => plan.count = (plan.count + count).min(2),
+                None => found.push(Plan {
+                    by: Carrier::Helicopters,
+                    ..Plan::new(munition, (*count).min(2))
+                }),
             }
         }
     }
-    let plans = found.iter().map(|(munition, count)| Plan {
-        by_air: true,
-        ..Plan::new(munition, *count.min(&2))
-    });
-    plans.collect()
+    let plane = fleet.plane_of(fleet.groups[group].side);
+    found.extend(plane.map_or(Vec::new(), |plane| plane_options(plane, contact)));
+    found
 }
 
 /// `near` is how many enemy ships could defend each other.
@@ -1002,7 +1138,7 @@ pub fn attack_options(fleet: &Fleet, group: usize, contact: &Contact, near: u32)
         let rank = |plan: &Plan| match plan.munition.role {
             Role::Shell if plan.munition.warhead >= 1.0 => 0,
             Role::Shell => 1,
-            _ => 2 + u8::from(plan.by_air),
+            _ => 2 + u8::from(plan.by != Carrier::Ships),
         };
         options.sort_by_key(rank);
     }

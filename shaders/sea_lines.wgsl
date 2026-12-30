@@ -1,5 +1,5 @@
 // Lines painted on the sea: where ships are going, and the edges of areas. Drawn
-// over the finished water, but behind everything that rises from it.
+// over the finished picture, but behind everything solid that rises from the sea.
 
 // Must match `NEAR` in camera.rs.
 const NEAR = 0.5;
@@ -113,15 +113,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // there would be no neighbours to compare with.
     let metres = max(length(vec2f(dpdx(in.left), dpdy(in.left))), 1e-4);
     // Closer is a larger depth.
-    let depth = textureLoad(scene_depth, vec2i(in.clip_position.xy), 0);
+    let at = in.clip_position.xy / frame.screen_size;
+    let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+    let depth = depth_at(ndc);
     if in.clip_position.z < depth {
         discard;
     }
     // The line is thicker than it would be on the water, so that its edge could
     // still cover the side of a ship right behind it.
     if depth > 0.0 && frame.camera_position.y > 0.0 {
-        let at = in.clip_position.xy / frame.screen_size;
-        let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
         if frame.camera_position.y + camera_to_pixel(ndc, depth).y > 0.0 {
             discard;
         }

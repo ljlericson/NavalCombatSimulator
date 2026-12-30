@@ -10,14 +10,16 @@ use glam::Vec2;
 use crate::combat::scenario::{BattleDef, Escort, Goal, GoalDef, Intel, Mode, TaskForceDef, Zone};
 use crate::command::Command;
 use crate::data::{
-    self, Catalog, GroupRole, HelicopterDef, LandPlacement, Level, ShipClass, ShipDef,
-    ShipPlacement, Side, level_names, level_path, limits, slug,
+    self, AirSupportDef, Catalog, Conditions, GroupRole, HelicopterDef, LandPlacement, Level,
+    ShipClass, ShipDef, ShipPlacement, Side, level_names, level_path, limits, slug,
 };
 use crate::import_ui::ImportUi;
 use crate::orders::{Depth, RadarMode};
 use crate::scene::Scene;
 use crate::settings::Graphics;
+use crate::ship::KNOT;
 use crate::taskforce;
+use crate::theme;
 
 /// Distance from which "Go to" looks at a ship.
 pub const VISIT_DISTANCE: f32 = 320.0;
@@ -325,40 +327,49 @@ impl DevMenu {
     }
 
     fn weather_section(&mut self, ui: &mut Ui) {
-        const SEA_NAMES: [&str; 7] = [
-            "calm",
-            "rippled",
-            "smooth",
-            "slight",
-            "moderate",
-            "rough",
-            "very rough",
-        ];
+        let choices = Conditions::ALL.map(|c| (c, c.name(), c.describe()));
+        if let Some(chosen) = theme::choice(ui, "", None, &choices) {
+            chosen.apply(&mut self.level);
+        }
+        let name = sea_name(self.level.sea_state);
         let sea = &mut self.level.sea_state;
-        let name = SEA_NAMES[(sea.round() as usize).min(SEA_NAMES.len() - 1)];
         ui.add(Slider::new(sea, 0.0..=limits::SEA_STATE).text(format!("Sea: {name}")));
+        let usual = self.level.weather.wind(*sea).mean.length() / KNOT;
         let weather = &mut self.level.weather;
+        let mut fits = weather.wind_knots.is_none();
+        let hint = "As strong as it takes to raise a sea like this";
+        ui.checkbox(&mut fits, "Wind fits the sea")
+            .on_hover_text(hint);
+        match (fits, &mut weather.wind_knots) {
+            (true, knots) => *knots = None,
+            (false, None) => weather.wind_knots = Some(usual.round()),
+            (false, Some(_)) => {}
+        }
+        if let Some(knots) = &mut weather.wind_knots {
+            ui.add(
+                Slider::new(knots, 0.0..=limits::WIND)
+                    .fixed_decimals(0)
+                    .suffix(" kn")
+                    .text("Wind"),
+            );
+        }
+        degrees(ui, &mut weather.wind_from, 0.0..=360.0, "Wind from");
         ui.add(Slider::new(&mut weather.cloud_coverage, 0.0..=1.0).text("Clouds"));
         ui.add(
             Slider::new(&mut weather.cloud_base, 300.0..=4000.0)
                 .suffix(" m")
                 .text("Cloud height"),
         );
+        ui.add(Slider::new(&mut weather.rain, 0.0..=1.0).text("Rain"));
+        ui.add(Slider::new(&mut weather.lightning, 0.0..=1.0).text("Lightning"));
         ui.add(
             Slider::new(&mut weather.visibility_km, 2.0..=80.0)
                 .suffix(" km")
                 .text("Visibility"),
         );
-        ui.add(
-            Slider::new(&mut weather.sun_heading, 0.0..=360.0)
-                .suffix("°")
-                .text("Sun direction"),
-        );
-        ui.add(
-            Slider::new(&mut weather.sun_elevation, 5.0..=90.0)
-                .suffix("°")
-                .text("Sun height"),
-        );
+        degrees(ui, &mut weather.sun_heading, 0.0..=360.0, "Sun direction");
+        degrees(ui, &mut weather.sun_elevation, -40.0..=90.0, "Sun height")
+            .on_hover_text("Below 0 it is night");
     }
 
     fn ship_section(
@@ -412,7 +423,7 @@ impl DevMenu {
                             let ships = &scene.fleet.ships;
                             let sailing = ships.iter().find(|s| s.placement == index);
                             let now = sailing.map_or(at, |s| s.position);
-                            scene.camera.visit(now, VISIT_DISTANCE);
+                            scene.visit(now, VISIT_DISTANCE);
                             command.select_ship(index);
                         }
                         if ui.button("Move to view").clicked() {
@@ -564,6 +575,7 @@ impl DevMenu {
         let groups: Vec<String> = self.level.groups.iter().map(|g| g.name.clone()).collect();
         let worth = |side| taskforce::worth(&self.level, catalog, side);
         let (own_worth, enemy_worth) = (worth(Side::Ally), worth(Side::Enemy));
+        let airbases = Side::FIGHTING.map(|side| taskforce::airbase_direction(&self.level, side));
         let Some(battle) = &mut self.level.battle else {
             ui.weak("Needs groups on both sides");
             return;
@@ -576,6 +588,24 @@ impl DevMenu {
         );
 
         forces(ui, battle, own_worth, enemy_worth);
+        for (side, name) in [(Side::Ally, "Allied planes"), (Side::Enemy, "Enemy planes")] {
+            ui.push_id(name, |ui| {
+                ui.label(name);
+                let planes = &mut self.level.air_support;
+                let known = planes.iter().position(|support| support.side == side);
+                let mut support = known.map(|index| planes.remove(index));
+                choose_support(
+                    ui,
+                    &mut support,
+                    side,
+                    airbases[side as usize],
+                    None,
+                    catalog,
+                );
+                planes.extend(support);
+                planes.sort_by_key(|support| support.side as u8);
+            });
+        }
 
         ui.strong("Zones");
         let mut remove = None;
@@ -792,6 +822,28 @@ fn time_controls(ui: &mut Ui, scene: &mut Scene) -> bool {
     .inner
 }
 
+pub fn sea_name(state: f32) -> &'static str {
+    const NAMES: [&str; 7] = [
+        "calm",
+        "rippled",
+        "smooth",
+        "slight",
+        "moderate",
+        "rough",
+        "very rough",
+    ];
+    NAMES[(state.round() as usize).min(NAMES.len() - 1)]
+}
+
+fn degrees(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    text: &str,
+) -> egui::Response {
+    ui.add(Slider::new(value, range).suffix("°").text(text))
+}
+
 pub const WARNING: Color32 = Color32::from_rgb(255, 170, 80);
 
 fn choose<'a>(
@@ -845,7 +897,7 @@ pub fn choose_helicopter(
         .selected_text(text)
         .show_ui(ui, |ui| {
             ui.selectable_value(current, None, none);
-            for (id, aircraft) in &catalog.aircraft {
+            for (id, aircraft) in catalog.aircraft.iter().filter(|(_, a)| !a.airbase) {
                 let named = aircraft.loadouts.iter().map(|l| Some((&l.name, &l.load)));
                 for loadout in std::iter::once(None).chain(named) {
                     let choice = HelicopterDef {
@@ -863,6 +915,64 @@ pub fn choose_helicopter(
         "It takes off when you give its group a place to patrol, finds submarines with a sonar \
          that it lowers into the water, and can attack far away from the ship",
     );
+}
+
+/// Which planes a side can call from an airbase, and how often. `limit` is the
+/// number of points that are left, if they count.
+pub fn choose_support(
+    ui: &mut Ui,
+    current: &mut Option<AirSupportDef>,
+    side: Side,
+    from: f32,
+    limit: Option<u32>,
+    catalog: &Catalog,
+) {
+    let Some(first) = taskforce::support_on_offer(catalog).next() else {
+        return;
+    };
+    let mut support = current.take().unwrap_or(AirSupportDef {
+        side,
+        aircraft: first.clone(),
+        loadout: None,
+        sorties: 0,
+        from,
+    });
+    let Some(aircraft) = catalog.aircraft.get(&support.aircraft) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        let cost = aircraft.cost;
+        ui.label(format!("{} ({cost} each)", aircraft.short_name))
+            .on_hover_text(
+                "Comes from an airbase outside the map when you call it, and stays for hours. Its \
+                 radar sees almost every ship, its buoys find submarines, and it attacks once you \
+                 approve. Another one is only of use after the first was shot down or sent home",
+            );
+        let most = limit.map_or(limits::SORTIES, |left| support.sorties + left / cost.max(1));
+        let less = ui.add_enabled(support.sorties > 0, egui::Button::new("−").small());
+        support.sorties -= u32::from(less.clicked());
+        ui.label(support.sorties.to_string());
+        let has_room = support.sorties < most.min(limits::SORTIES);
+        let more = ui.add_enabled(has_room, egui::Button::new("+").small());
+        support.sorties += u32::from(more.clicked());
+        if support.sorties == 0 {
+            return;
+        }
+        let name = support.loadout.as_ref().unwrap_or(&aircraft.load_name);
+        ComboBox::from_id_salt("support")
+            .selected_text(name)
+            .show_ui(ui, |ui| {
+                let named = aircraft.loadouts.iter().map(|l| Some((&l.name, &l.load)));
+                for loadout in std::iter::once(None).chain(named) {
+                    let text = loadout.map_or(&aircraft.load_name, |(name, _)| name);
+                    let load = loadout.map_or(&aircraft.load, |(_, load)| load);
+                    let choice = loadout.map(|(name, _)| name.clone());
+                    ui.selectable_value(&mut support.loadout, choice, text)
+                        .on_hover_text(describe_load(load, catalog));
+                }
+            });
+    });
+    *current = (support.sorties > 0).then_some(support);
 }
 
 fn describe_load(load: &BTreeMap<String, u32>, catalog: &Catalog) -> String {

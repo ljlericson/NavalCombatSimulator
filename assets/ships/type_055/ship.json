@@ -1,0 +1,218 @@
+{
+  "name": "Type 055 destroyer",
+  "model": "../../models/T055_destroyer/scene.gltf",
+  "model_heading": 270,
+  "scale": 1.625,
+  "model_offset": [
+    -2.5,
+    -15.2,
+    -0.3
+  ],
+  "draught": 6.6,
+  "length": 180,
+  "beam": 20,
+  "max_speed": 30,
+  "turning_radius": 340,
+  "displacement": 12500,
+  "class": "warship",
+  "cost": 12,
+  "noise": 0.95,
+  "radar": {
+    "name": "Type 346B",
+    "height": 20,
+    "range": 320000,
+    "channels": 4
+  },
+  "sonar": {
+    "name": "H/SJD-9",
+    "range": 16000,
+    "active_range": 12500
+  },
+  "towed_sonar": {
+    "name": "H/SJG-206",
+    "range": 60000,
+    "max_speed": 16,
+    "deploy_time": 240
+  },
+  "weapons": [
+    {
+      "mount": "pj38",
+      "position": [
+        0,
+        11,
+        61.5
+      ],
+      "facing": 0,
+      "arc": 300,
+      "capacity": 480,
+      "load": {
+        "130mm": 480
+      }
+    },
+    {
+      "mount": "uvls",
+      "name": "Forward VLS",
+      "position": [
+        0,
+        8.5,
+        46
+      ],
+      "capacity": 64,
+      "load": {
+        "hhq9": 44,
+        "yj18": 12,
+        "yu8": 8
+      }
+    },
+    {
+      "mount": "pj11",
+      "name": "Forward CIWS",
+      "position": [
+        0,
+        13,
+        35.4
+      ],
+      "facing": 0,
+      "arc": 290,
+      "capacity": 1280,
+      "load": {
+        "30mm": 1280
+      }
+    },
+    {
+      "mount": "uvls",
+      "name": "Aft VLS",
+      "position": [
+        0,
+        10,
+        -32.8
+      ],
+      "capacity": 48,
+      "load": {
+        "hhq9": 28,
+        "yj18": 12,
+        "yu8": 8
+      }
+    },
+    {
+      "mount": "hq10_launcher",
+      "name": "Aft CIWS",
+      "position": [
+        0,
+        15.5,
+        -56.4
+      ],
+      "facing": 180,
+      "arc": 290,
+      "capacity": 24,
+      "load": {
+        "hq10": 24
+      }
+    },
+    {
+      "mount": "yu7_tubes",
+      "name": "Port torpedo tubes",
+      "position": [
+        -9.5,
+        5,
+        -10
+      ],
+      "facing": 270,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "yu7": 3
+      }
+    },
+    {
+      "mount": "yu7_tubes",
+      "name": "Starboard torpedo tubes",
+      "position": [
+        9.5,
+        5,
+        -10
+      ],
+      "facing": 90,
+      "arc": 180,
+      "capacity": 3,
+      "load": {
+        "yu7": 3
+      }
+    },
+    {
+      "mount": "mk36",
+      "name": "Decoy launchers",
+      "position": [
+        0,
+        15,
+        -45
+      ],
+      "facing": 0,
+      "arc": 360,
+      "capacity": 96,
+      "load": {
+        "chaff": 40,
+        "flare": 32,
+        "chaff_rocket": 24
+      }
+    },
+    {
+      "mount": "torpedo_decoy",
+      "position": [
+        0,
+        5,
+        -88
+      ],
+      "capacity": 8,
+      "load": {
+        "nixie": 8
+      }
+    }
+  ],
+  "loadouts": [
+    {
+      "name": "Air defence",
+      "load": {
+        "Forward VLS": {
+          "hhq9": 56,
+          "yu8": 8
+        },
+        "Aft VLS": {
+          "hhq9": 36,
+          "yj18": 8,
+          "yu8": 4
+        }
+      }
+    },
+    {
+      "name": "Strike",
+      "load": {
+        "Forward VLS": {
+          "hhq9": 36,
+          "yj18": 24,
+          "yu8": 4
+        },
+        "Aft VLS": {
+          "hhq9": 20,
+          "yj18": 24,
+          "yu8": 4
+        }
+      }
+    },
+    {
+      "name": "Submarine hunter",
+      "load": {
+        "Forward VLS": {
+          "hhq9": 36,
+          "yj18": 8,
+          "yu8": 20
+        },
+        "Aft VLS": {
+          "hhq9": 28,
+          "yj18": 8,
+          "yu8": 12
+        }
+      }
+    }
+  ]
+}

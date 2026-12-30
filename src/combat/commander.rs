@@ -8,8 +8,11 @@
 
 use glam::Vec2;
 
-use crate::combat::fire_control::{self, Answer, FireControl, Plan, Purpose, Request, available};
+use crate::combat::fire_control::{
+    self, Answer, Carrier, FireControl, Plan, Purpose, Request, available,
+};
 use crate::combat::helicopters;
+use crate::combat::planes;
 use crate::combat::projectiles::{Projectiles, Target};
 use crate::combat::random::Random;
 use crate::combat::scenario::{Goal, Scenario};
@@ -27,6 +30,8 @@ const REACTION: f32 = 5.0;
 const QUICK_REACTION: f32 = 2.0;
 /// Seconds to wait for the result of an attack before the next one.
 const PATIENCE: f32 = 420.0;
+/// Seconds from the start until it calls its patrol plane.
+const SETTLING: f32 = 240.0;
 /// Seconds that the radar stays on after a missile warning.
 const ALERT: f32 = 240.0;
 /// While searching, the radar is on for a part of each period.
@@ -152,6 +157,12 @@ impl Commander {
         self.groups
             .resize(fleet.groups.len(), GroupState::default());
         self.answer_requests(fleet, picture, fire, projectiles);
+        if self.time > SETTLING
+            && let Some(place) = planes::suggest_area(fleet, self.side, picture)
+            && let Some(plane) = fleet.plane_of_mut(self.side)
+        {
+            plane.call(place, false);
+        }
         for group in 0..fleet.groups.len() {
             let state = &fleet.groups[group];
             let obeys = state.side == self.side && state.role.is_naval();
@@ -460,7 +471,10 @@ impl Commander {
                 return !fire_control::attack_options(fleet, group, contact, 1).is_empty();
             }
             let options = fire_control::attack_options(fleet, group, contact, 1);
-            if options.first().is_some_and(|plan| plan.by_air) {
+            if options
+                .first()
+                .is_some_and(|plan| plan.by != Carrier::Ships)
+            {
                 return true; // nobody else can reach it
             }
             let missiles = available(fleet, group, Role::AntiShip, contact.position);
@@ -523,8 +537,7 @@ impl Commander {
 fn choose_plan(request: &Request) -> Plan {
     let best = &request.options[0];
     let same = request.options.iter();
-    let same =
-        same.filter(|plan| plan.munition.id == best.munition.id && plan.by_air == best.by_air);
+    let same = same.filter(|plan| plan.munition.id == best.munition.id && plan.by == best.by);
     match request.purpose {
         Purpose::Attack { .. } => same.max_by_key(|plan| plan.count).unwrap_or(best).clone(),
         Purpose::Defence { .. } | Purpose::Aircraft { .. } => best.clone(),

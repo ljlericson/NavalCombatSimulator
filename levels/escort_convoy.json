@@ -2,11 +2,11 @@
   "name": "Escort: convoy",
   "sea_state": 4,
   "weather": {
-    "cloud_coverage": 0.6,
+    "cloud_coverage": 0.5,
     "cloud_base": 900,
     "visibility_km": 22,
-    "sun_heading": 110,
-    "sun_elevation": 28
+    "sun_heading": 82,
+    "sun_elevation": 5
   },
   "ships": [
     {

@@ -28,6 +28,7 @@ use crate::intro::Intro;
 use crate::music::MusicType;
 use crate::renderer::Renderer;
 use crate::scene::Scene;
+use crate::settings::Graphics;
 use crate::sound::Sound;
 
 /// Everything that exists only once the window is open.
@@ -86,6 +87,9 @@ impl State {
             frame_seconds: 0.0,
             window,
         };
+        if !Graphics::is_saved() {
+            state.menu.graphics = Graphics::for_hardware(state.renderer.is_integrated());
+        }
         // Otherwise the intro has to be on the screen first.
         if state.intro.is_none() {
             state.rebuild_scene(Change::Opened);
@@ -371,7 +375,7 @@ impl State {
             self.home.back();
         } else if self.pause.open {
             self.pause.back(&mut self.scene);
-        } else if !self.command.cancel() {
+        } else if !self.command.cancel(&mut self.scene) {
             self.pause.open(&mut self.scene);
             self.scene.camera.release_keys();
             self.set_looking(false);
@@ -384,6 +388,7 @@ impl State {
     }
 
     fn update(&mut self, elapsed: Duration) {
+        self.scene.battle.effects.spray = self.menu.graphics.particles;
         self.scene.update(elapsed);
         if self.home.open {
             self.home.play_montage(elapsed, &mut self.scene);

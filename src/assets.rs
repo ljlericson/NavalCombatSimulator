@@ -6,15 +6,16 @@ use anyhow::{Context, bail, ensure};
 use glam::{Vec2, Vec3};
 
 use crate::combat::helicopters::Helicopter;
+use crate::combat::planes::Plane;
 use crate::combat::projectiles::on_ship;
-use crate::combat::weapons::Equipment;
-use crate::data::{Catalog, HelicopterDef, Level};
+use crate::combat::weapons::{Airframe, Equipment};
+use crate::data::{AirSupportDef, Catalog, HelicopterDef, Level};
 use crate::environment::Environment;
 use crate::fleet::When;
 use crate::land::Terrain;
 use crate::model::Model;
 use crate::renderer::Renderer;
-use crate::scene::{Contents, HelicopterLook, Object, RotorLook, Scene, heading_rotation};
+use crate::scene::{AircraftLook, Contents, Object, RotorLook, Scene, heading_rotation};
 use crate::ship::{Hull, Ship};
 use crate::terrain::Heightmap;
 use crate::waves::Sea;
@@ -60,8 +61,10 @@ impl Assets {
         self.models
             .retain(|id, _| ships.iter().any(|s| s.ship == *id));
         let helicopters = || ships.iter().filter_map(|ship| ship.helicopter.as_ref());
-        self.aircraft
-            .retain(|id, _| helicopters().any(|h| h.aircraft == *id));
+        let planes = &level.air_support;
+        self.aircraft.retain(|id, _| {
+            helicopters().any(|h| h.aircraft == *id) || planes.iter().any(|p| p.aircraft == *id)
+        });
         self.terrains.retain(|(terrain, biome), _| {
             level
                 .land
@@ -107,6 +110,13 @@ impl Assets {
                     }
                 }
                 contents.ships.push((ship_state, object));
+            }
+        }
+
+        for support in &level.air_support {
+            match self.plane(renderer, support) {
+                Ok(plane) => contents.planes.push(plane),
+                Err(e) => problems.push(format!("{e:#}")),
             }
         }
 
@@ -161,22 +171,56 @@ impl Assets {
         wanted: &HelicopterDef,
         home: usize,
         ship: &Ship,
-    ) -> anyhow::Result<(Helicopter, HelicopterLook)> {
-        let id = &wanted.aircraft;
+    ) -> anyhow::Result<(Helicopter, AircraftLook)> {
         ensure!(ship.hull.flight_deck.is_some(), "it has no flight deck");
+        let loadout = wanted.loadout.as_deref();
+        let (airframe, look) = self.aircraft(renderer, &wanted.aircraft, loadout, false)?;
+        Ok((Helicopter::new(airframe, home, ship), look))
+    }
+
+    /// The plane that a side can call, with everything that shows it.
+    fn plane(
+        &mut self,
+        renderer: &Renderer,
+        wanted: &AirSupportDef,
+    ) -> anyhow::Result<(Plane, AircraftLook)> {
+        let loadout = wanted.loadout.as_deref();
+        let (airframe, look) = self.aircraft(renderer, &wanted.aircraft, loadout, true)?;
+        let plane = Plane::new(airframe, wanted.side, wanted.sorties, wanted.from);
+        Ok((plane, look))
+    }
+
+    fn aircraft(
+        &mut self,
+        renderer: &Renderer,
+        id: &str,
+        loadout: Option<&str>,
+        from_airbase: bool,
+    ) -> anyhow::Result<(Rc<Airframe>, AircraftLook)> {
         let definition = self.catalog.aircraft.get(id);
         let definition = definition.with_context(|| format!("there is no aircraft '{id}'"))?;
         let arsenal = &self.catalog.arsenal;
-        let airframe = arsenal.arm(definition, wanted.loadout.as_deref())?;
+        let airframe = arsenal.arm(definition, loadout)?;
+        let kind = if from_airbase {
+            "a plane"
+        } else {
+            "a helicopter"
+        };
+        ensure!(definition.airbase == from_airbase, "'{id}' isn't {kind}");
         if !self.aircraft.contains_key(id) {
             let path = self.catalog.aircraft_model_path(id).unwrap_or_default();
             let rotors = definition.rotors.iter();
-            let rotors: Vec<_> = rotors.map(|r| [r.from.into(), r.to.into()]).collect();
-            let parts = renderer.load_model(&path, definition.paint, &rotors);
+            let rotors = rotors.map(|rotor| [rotor.from, rotor.to]);
+            let cut = rotors.chain(definition.hidden.iter().copied());
+            let cut: Vec<_> = cut.map(|corners| corners.map(Vec3::from)).collect();
+            let mut parts = renderer.load_model(&path, definition.paint, &cut);
+            if let Ok(parts) = &mut parts {
+                parts.truncate(1 + definition.rotors.len());
+            }
             // Only once, even if it doesn't work.
             let loaded = parts.map(|parts| Rc::new(parts.into_iter().map(Rc::new).collect()));
             self.aircraft
-                .insert(id.clone(), loaded.as_ref().ok().cloned());
+                .insert(id.to_string(), loaded.as_ref().ok().cloned());
             loaded?;
         }
         let parts = self.aircraft[id].as_ref();
@@ -184,7 +228,7 @@ impl Assets {
         let [body, rotors @ ..] = parts.as_slice() else {
             bail!("the model of '{id}' is empty");
         };
-        let look = HelicopterLook {
+        let look = AircraftLook {
             body: Object {
                 model: body.clone(),
                 position: on_ship(definition.model_offset.into()),
@@ -202,7 +246,7 @@ impl Assets {
                 })
                 .collect(),
         };
-        Ok((Helicopter::new(Rc::new(airframe), home, ship), look))
+        Ok((Rc::new(airframe), look))
     }
 }
 

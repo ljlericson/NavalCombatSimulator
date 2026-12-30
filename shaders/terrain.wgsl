@@ -1,6 +1,7 @@
 // The ground. Drawn as many copies of one flat grid, bent to the heightmap.
 
 const PATCH_SIDE = 32u; // must match terrain.rs
+const HILL_STEPS = 12;
 
 struct PatchInstance {
     // In cells of the heightmap.
@@ -41,6 +42,27 @@ fn vs_main(@builtin(vertex_index) index: u32, instance: PatchInstance) -> Vertex
     return out;
 }
 
+// 0 where another hill is in the way of a low sun.
+fn hill_light(position: vec3f, grid: vec2f) -> f32 {
+    let light = frame.light_direction;
+    if frame.shadow_samples < 1.0 || light.y > 0.75 {
+        return 1.0;
+    }
+    var lit = 1.0;
+    var away = land.cell * 1.5;
+    for (var i = 0; i < HILL_STEPS; i++) {
+        let height = position.y + light.y * away;
+        let ground = land_height(grid + light.xz * away / land.cell);
+        // The further away the edge is, the softer its shadow.
+        lit = min(lit, (height - ground) / (away * 0.035) + 0.8);
+        if lit <= 0.0 {
+            return 0.0;
+        }
+        away *= 1.55;
+    }
+    return saturate(lit);
+}
+
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     let details = textureSample(surface, surface_sampler, surface_uv(in.grid));
@@ -69,6 +91,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // Wet sand along the shore and under water.
     color *= mix(0.55, 1.0, smoothstep(-0.5, 1.5, height));
 
-    let light = surface_light(in.position, normal);
+    let facing = max(dot(normal, frame.light_direction), 0.0);
+    var light = sky_light(normal) + lamp_light(in.position, normal, normal, 1.0).soft;
+    if facing > 0.0 {
+        light += frame.light_color * facing * sun_visibility(in.position, normal)
+            * hill_light(in.position, in.grid);
+    }
+    color *= 1.0 - 0.28 * frame.rain; // wet ground is darker
     return vec4f(add_haze(color * light, in.position), 1.0);
 }

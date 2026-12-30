@@ -9,6 +9,7 @@ use std::{
 use glam::Vec2;
 
 use crate::combat::helicopters::Helicopter;
+use crate::combat::planes::{Buoy, Plane};
 use crate::data::{GroupRole, Level, ShipClass, Side};
 use crate::navigation::{Chart, Seabed};
 use crate::orders::{Department, Depth, Order, RadarMode, SonarMode, direction};
@@ -46,6 +47,10 @@ pub struct Fleet {
     pub groups: Vec<Group>,
     /// On the decks of the ships, or in the air.
     pub helicopters: Vec<Helicopter>,
+    /// From airbases. At most one for each side.
+    pub planes: Vec<Plane>,
+    /// What the planes have dropped to listen for submarines.
+    pub buoys: Vec<Buoy>,
     /// Seconds until each ship looks out for others again.
     lookout: Vec<f32>,
 }
@@ -155,6 +160,8 @@ impl Fleet {
             ships,
             groups,
             helicopters: Vec::new(),
+            planes: Vec::new(),
+            buoys: Vec::new(),
             lookout,
         }
     }
@@ -255,6 +262,15 @@ impl Fleet {
             let is_member = members.is_some_and(|members| members.contains(&helicopter.home));
             is_member && !helicopter.is_lost()
         })
+    }
+
+    /// The plane that a side can call, or has called.
+    pub fn plane_of(&self, side: Side) -> Option<&Plane> {
+        self.planes.iter().find(|plane| plane.side == side)
+    }
+
+    pub fn plane_of_mut(&mut self, side: Side) -> Option<&mut Plane> {
+        self.planes.iter_mut().find(|plane| plane.side == side)
     }
 
     pub fn has_helicopter(&self, group: usize) -> bool {
@@ -846,13 +862,15 @@ mod tests {
 
     const CALM: Sea = Sea {
         wave_length: 10.0,
-        wave_height: 0.1,
+        wave_height: 0.0,
+        direction: 0.0,
         time: 0.0,
         ripples: &[],
     };
 
     fn fleet(positions: &[[f32; 2]]) -> Fleet {
         let hull = Hull {
+            model: String::new(),
             length: 154.0,
             beam: 20.0,
             draught: 9.4,

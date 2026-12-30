@@ -2,11 +2,11 @@
   "name": "Cook Strait crossing",
   "sea_state": 4,
   "weather": {
-    "cloud_coverage": 0.5,
+    "cloud_coverage": 0.45,
     "cloud_base": 1100,
     "visibility_km": 28,
-    "sun_heading": 320,
-    "sun_elevation": 30
+    "sun_heading": 292,
+    "sun_elevation": 5
   },
   "ships": [
     {
@@ -199,8 +199,16 @@
       "orders": []
     }
   ],
+  "air_support": [
+    {
+      "side": "ally",
+      "aircraft": "p8_poseidon",
+      "sorties": 1,
+      "from": 180
+    }
+  ],
   "battle": {
-    "briefing": "Three supply ships left Wellington and have to get through Cook Strait to the north. The strait is deep enough for submarines, and warships were seen among the islands on both sides of it, where the hills hide them from your radar. Let your helicopters look ahead: they see over the hills, and find submarines with the sonar that they lower into the water.",
+    "briefing": "Three supply ships left Wellington and have to get through Cook Strait to the north. The strait is deep enough for submarines, and warships were seen among the islands on both sides of it, where the hills hide them from your radar. Night falls soon. Let your helicopters look ahead: they see over the hills, and find submarines with the sonar that they lower into the water.",
     "zones": [
       {
         "name": "Exit",
@@ -238,7 +246,7 @@
       }
     ],
     "taskforce": {
-      "points": 46,
+      "points": 54,
       "enemy_points": 0
     },
     "intel": "rough"

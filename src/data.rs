@@ -15,6 +15,8 @@ use std::{
 use crate::combat::scenario::{BattleDef, Goal};
 use crate::combat::weapons::{Arsenal, LoadoutDef, RadarDef, SonarDef, TowedSonarDef, WeaponDef};
 use crate::orders::{Depth, Order, RadarMode};
+use crate::ship::KNOT;
+use crate::wind::Wind;
 use anyhow::{Context, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -30,6 +32,8 @@ pub mod limits {
     pub const GROUPS: usize = 16;
     /// Starting orders for each group.
     pub const ORDERS: usize = 32;
+    /// Planes that can come for each side.
+    pub const SORTIES: u32 = 6;
     /// Each piece of land takes up to 230 MB: see `HEIGHTMAP_SIDE`.
     pub const LANDS: usize = 4;
     /// Points along a side of a heightmap. The largest takes 67 MB in main
@@ -42,6 +46,8 @@ pub mod limits {
     /// How far from the centre of the world anything can be placed.
     pub const POSITION: f32 = 50_000.0;
     pub const SEA_STATE: f32 = 6.0;
+    /// Knots. More would be a hurricane, with other waves than these.
+    pub const WIND: f32 = 55.0;
     /// Larger JSON files than this can't be right.
     pub const FILE_BYTES: u64 = 4 * 1024 * 1024;
 }
@@ -113,13 +119,18 @@ pub struct ShipDef {
     pub cost: u32,
 }
 
-/// A helicopter that ships with a flight deck can take along.
+/// A helicopter that ships with a flight deck can take along, or a plane that
+/// comes from an airbase.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AircraftDef {
     pub name: String,
     /// For messages and labels.
     pub short_name: String,
+    /// It is too large for ships: it is called from an airbase far away, see
+    /// `AirSupportDef`.
+    #[serde(default)]
+    pub airbase: bool,
     /// Relative to the aircraft's folder. The next four are as in `ShipDef`; the
     /// wheels stand at height 0.
     pub model: PathBuf,
@@ -131,14 +142,20 @@ pub struct AircraftDef {
     pub model_offset: [f32; 3],
     #[serde(default = "unpainted")]
     pub paint: [f32; 3],
+    /// Parts of the model that aren't shown, such as the wheels of a plane that is
+    /// only ever seen in the air: everything between each pair of corners, in
+    /// units of the model file.
+    #[serde(default)]
+    pub hidden: Vec<[[f32; 3]; 2]>,
     /// Parts of the model that turn.
     #[serde(default)]
     pub rotors: Vec<RotorDef>,
     /// Knots.
     pub max_speed: f32,
-    /// Minutes that it can stay in the air.
+    /// Minutes that it can stay in the air. For planes, without the way.
     pub endurance: f32,
-    /// Minutes on deck until it is refuelled and armed again.
+    /// Minutes on deck until it is refuelled and armed again. For planes, until
+    /// the airbase can send the next one.
     pub turnaround: f32,
     #[serde(default)]
     pub radar: Option<SensorDef>,
@@ -146,6 +163,9 @@ pub struct AircraftDef {
     /// submarines however quiet they are.
     #[serde(default)]
     pub sonar: Option<SensorDef>,
+    /// Drops these into the water, where they listen for submarines.
+    #[serde(default)]
+    pub buoys: Option<BuoyDef>,
     /// Munition ids and how many of each.
     pub load: BTreeMap<String, u32>,
     /// What this way to arm it is called.
@@ -158,8 +178,21 @@ pub struct AircraftDef {
     /// How many times the ship can arm it again.
     #[serde(default)]
     pub reloads: u32,
-    /// Points that it takes out of the budget for a task force.
+    /// Points that it takes out of the budget for a task force. For planes, each
+    /// time that one comes.
     pub cost: u32,
+}
+
+/// Sonar buoys. They can only listen, and sink after a while.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuoyDef {
+    pub name: String,
+    /// Metres at which one hears a warship at 15 knots.
+    pub range: f32,
+    pub count: u32,
+    /// Minutes.
+    pub life: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,6 +221,10 @@ pub struct SensorDef {
     pub name: String,
     /// Metres.
     pub range: f32,
+    /// Only for radars of aircraft: metres at which it makes pictures of ships that
+    /// show which type they are.
+    #[serde(default)]
+    pub pictures: f32,
 }
 
 /// How a submarine dives. Metres below where it floats on the surface.
@@ -385,6 +422,9 @@ pub struct Level {
     /// How the two sides can win.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battle: Option<BattleDef>,
+    /// At most one for each side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub air_support: Vec<AirSupportDef>,
     #[serde(default)]
     pub land: Vec<LandPlacement>,
 }
@@ -399,8 +439,17 @@ pub struct Weather {
     pub visibility_km: f32,
     /// Compass direction of the sun.
     pub sun_heading: f32,
-    /// Degrees above the horizon.
+    /// Degrees above the horizon. Below 0 it is night.
     pub sun_elevation: f32,
+    /// If absent, as strong as it takes to raise a sea like this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wind_knots: Option<f32>,
+    /// Compass direction that the wind comes from.
+    pub wind_from: f32,
+    /// 0 is dry, 1 is a downpour.
+    pub rain: f32,
+    /// How often lightning strikes, from 0 to 1.
+    pub lightning: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -437,6 +486,23 @@ pub struct HelicopterDef {
     /// One of the aircraft's loadouts. The standard one if absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loadout: Option<String>,
+}
+
+/// Planes from an airbase that a side can call during the battle.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AirSupportDef {
+    pub side: Side,
+    /// The name of a folder in `assets/aircraft`.
+    pub aircraft: String,
+    /// One of the aircraft's loadouts. The standard one if absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<String>,
+    /// How many times one can come.
+    pub sorties: u32,
+    /// Compass direction in which the airbase is.
+    #[serde(default)]
+    pub from: f32,
 }
 
 /// A naval group: ships that get their orders together.
@@ -525,7 +591,94 @@ impl Default for Weather {
             visibility_km: 25.0,
             sun_heading: 145.0,
             sun_elevation: 48.0,
+            wind_knots: None,
+            wind_from: 235.0,
+            rain: 0.0,
+            lightning: 0.0,
         }
+    }
+}
+
+impl Weather {
+    /// The usual wind, over a sea like this.
+    pub fn wind(&self, sea_state: f32) -> Wind {
+        let speed = self.wind_knots.map(|knots| knots * KNOT);
+        let speed = speed.unwrap_or_else(|| Wind::speed_for(sea_state));
+        Wind::new(speed, self.wind_from)
+    }
+}
+
+/// Ready-made times of day and weather, for the editor and to play any battle in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conditions {
+    Sunrise,
+    Day,
+    Sunset,
+    Night,
+    Storm,
+}
+
+impl Conditions {
+    pub const ALL: [Self; 5] = [
+        Self::Sunrise,
+        Self::Day,
+        Self::Sunset,
+        Self::Night,
+        Self::Storm,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sunrise => "Sunrise",
+            Self::Day => "Day",
+            Self::Sunset => "Sunset",
+            Self::Night => "Night",
+            Self::Storm => "Storm",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::Sunrise => "The sun is just up in the east",
+            Self::Day => "Clear and bright: lookouts see far",
+            Self::Sunset => "The sun is about to set in the west",
+            Self::Night => "Moonlight: only sensors see far",
+            Self::Storm => "Gale, rain and lightning: rough for small ships, and hard to see",
+        }
+    }
+
+    /// The land, the ships and where the wind comes from stay as they are.
+    pub fn apply(self, level: &mut Level) {
+        // Sun: from where and how high. Then clouds and their height.
+        let (heading, elevation, clouds, base) = match self {
+            Self::Sunrise => (85.0, 4.0, 0.4, 1300.0),
+            Self::Day => (40.0, 46.0, 0.35, 1400.0),
+            Self::Sunset => (282.0, 3.5, 0.45, 1300.0),
+            Self::Night => (190.0, -24.0, 0.35, 1400.0),
+            Self::Storm => (60.0, 24.0, 0.92, 800.0),
+        };
+        let is_storm = self == Self::Storm;
+        let weather = &mut level.weather;
+        *weather = Weather {
+            cloud_coverage: clouds,
+            cloud_base: base,
+            visibility_km: if is_storm {
+                14.0
+            } else {
+                weather.visibility_km.max(24.0)
+            },
+            sun_heading: heading,
+            sun_elevation: elevation,
+            wind_knots: None,
+            wind_from: weather.wind_from,
+            rain: if is_storm { 0.75 } else { 0.0 },
+            lightning: if is_storm { 0.6 } else { 0.0 },
+        };
+        level.sea_state = if is_storm {
+            5.6
+        } else {
+            level.sea_state.min(4.0)
+        };
     }
 }
 
@@ -539,6 +692,7 @@ impl Default for Level {
             ships: Vec::new(),
             groups: Vec::new(),
             battle: None,
+            air_support: Vec::new(),
             land: Vec::new(),
         }
     }
@@ -650,6 +804,12 @@ impl Level {
             "sea_state must be from 0 to {}",
             limits::SEA_STATE
         );
+        let wind = self.weather.wind_knots.unwrap_or(0.0);
+        ensure!(
+            (0.0..=limits::WIND).contains(&wind),
+            "wind_knots must be from 0 to {}",
+            limits::WIND
+        );
         ensure!(
             self.groups.len() <= limits::GROUPS,
             "at most {} naval groups are allowed",
@@ -666,6 +826,19 @@ impl Level {
                 self.groups[..index].iter().all(|g| g.name != group.name),
                 "there are two naval groups called '{}'",
                 group.name
+            );
+        }
+        for (index, support) in self.air_support.iter().enumerate() {
+            ensure!(
+                support.sorties <= limits::SORTIES,
+                "at most {} planes can come to help",
+                limits::SORTIES
+            );
+            ensure!(
+                self.air_support[..index]
+                    .iter()
+                    .all(|s| s.side != support.side),
+                "there is more than one kind of air support for a side"
             );
         }
         let ships = self.ships.iter().map(|s| s.position);

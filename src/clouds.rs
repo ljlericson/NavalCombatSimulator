@@ -15,11 +15,11 @@ const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 pub struct Clouds {
     pipeline: wgpu::RenderPipeline,
-    noise: wgpu::BindGroup,
+    /// Smoke is made of it too.
+    pub noise: wgpu::BindGroup,
     shadow_pipeline: wgpu::RenderPipeline,
-    shadow_map: wgpu::TextureView,
-    /// Gives other shaders the shadow map, for use with lighting.wgsl.
-    pub lighting: wgpu::BindGroup,
+    /// For lighting.wgsl.
+    pub shadow_map: wgpu::TextureView,
 }
 
 impl Clouds {
@@ -53,17 +53,15 @@ impl Clouds {
         let module = device.create_shader_module(wgpu::include_wgsl!("../shaders/noise.wgsl"));
         let shape = generate_noise(device, queue, &module, "shape", SHAPE_SIZE);
         let detail = generate_noise(device, queue, &module, "detail", DETAIL_SIZE);
-        let sampler = |address_mode| {
-            device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("clouds"),
-                address_mode_u: address_mode,
-                address_mode_v: address_mode,
-                address_mode_w: address_mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            })
-        };
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("clouds"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let noise = shader::bind_group(
             device,
             "cloud noise",
@@ -71,61 +69,25 @@ impl Clouds {
             &[
                 wgpu::BindingResource::TextureView(&shape),
                 wgpu::BindingResource::TextureView(&detail),
-                wgpu::BindingResource::Sampler(&sampler(wgpu::AddressMode::Repeat)),
+                wgpu::BindingResource::Sampler(&sampler),
             ],
         );
 
-        let shadow_map = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("cloud shadow map"),
-                size: wgpu::Extent3d {
-                    width: SHADOW_MAP_SIZE,
-                    height: SHADOW_MAP_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SHADOW_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
-        let lighting = shader::bind_group(
-            device,
-            "lighting",
-            &layouts.lighting,
-            &[
-                wgpu::BindingResource::TextureView(&shadow_map),
-                wgpu::BindingResource::Sampler(&sampler(wgpu::AddressMode::ClampToEdge)),
-            ],
-        );
+        let size = [SHADOW_MAP_SIZE; 2];
+        let shadow_map = shader::picture(device, "cloud shadow map", size, SHADOW_FORMAT);
 
         Self {
             pipeline,
             noise,
             shadow_pipeline,
             shadow_map,
-            lighting,
         }
     }
 
-    /// Redraw the shadow map. Must come before anything that uses `lighting`.
+    /// Redraw the shadow map. Must come before anything that uses it.
     pub fn shadow_pass(&self, encoder: &mut wgpu::CommandEncoder, frame: &wgpu::BindGroup) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("cloud shadow pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.shadow_map,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
+        let clear = Some(wgpu::Color::WHITE);
+        let mut pass = shader::begin_pass(encoder, "cloud shadow pass", &self.shadow_map, clear);
         pass.set_pipeline(&self.shadow_pipeline);
         pass.set_bind_group(0, frame, &[]);
         pass.set_bind_group(1, &self.noise, &[]);

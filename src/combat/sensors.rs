@@ -20,6 +20,9 @@ const EARTH: f32 = 8_500_000.0;
 /// hear the sonar that hangs from one.
 const AIRCRAFT_IN_SIGHT: f32 = 9000.0;
 const AIRCRAFT_ON_RADAR: f32 = 60_000.0;
+/// The same for planes, which are larger.
+const PLANE_IN_SIGHT: f32 = 14_000.0;
+const PLANE_ON_RADAR: f32 = 90_000.0;
 const DIPPING_HEARD: f32 = 12_000.0;
 /// Radio waves from a radar can be heard this much further than an echo can be
 /// seen, because they only have to travel one way.
@@ -44,6 +47,8 @@ const MASTS_IN_SIGHT: f32 = 4000.0;
 const SOUND_GUESS: f32 = 0.3;
 const SOUND_ERROR: f32 = 0.03;
 const TRACKING_TIME: f32 = 200.0;
+/// Shorter for buoys, which hear it from several sides.
+const BUOY_TRACKING_TIME: f32 = 60.0;
 /// Share of the distance that may be unknown to tell its speed as well.
 const COURSE_KNOWN: f32 = 0.12;
 /// Seconds of listening after which the crew knows what kind of ship it is.
@@ -84,6 +89,25 @@ pub enum Standing {
     Hostile,
 }
 
+/// How much can be made out of a ship.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Detail {
+    #[default]
+    Nothing,
+    /// What kind of ship it is.
+    Class,
+    /// The class that it belongs to by name.
+    Type,
+}
+
+/// `recognised` if it is true.
+fn class_if(recognised: bool) -> Detail {
+    match recognised {
+        true => Detail::Class,
+        false => Detail::Nothing,
+    }
+}
+
 /// What one side knows about a ship of the other.
 #[derive(Clone, Debug)]
 pub struct Contact {
@@ -102,6 +126,12 @@ pub struct Contact {
     pub source: Source,
     /// What kind of ship it is, once that has been made out.
     pub class: Option<ShipClass>,
+    /// "Type 054A frigate". Only for warships that somebody has seen, or a plane
+    /// has made a radar picture of.
+    pub model: Option<String>,
+    /// How far ships of this type can shoot at aircraft, which every navy knows.
+    /// `None` while the type is unknown.
+    pub reach: Option<f32>,
     pub standing: Standing,
     /// Seconds that somebody has been looking at it from close by.
     inspected: f32,
@@ -130,7 +160,7 @@ struct Observation {
     error: f32,
     /// From whoever sees it best.
     distance: f32,
-    recognised: bool,
+    detail: Detail,
     /// From so close that weapons on deck can't be missed.
     close: bool,
     /// Sonar hears it, whatever else does.
@@ -190,6 +220,8 @@ impl Picture {
                         age: 0.0,
                         source: seen.source,
                         class: None,
+                        model: None,
+                        reach: None,
                         standing: Standing::Unknown,
                         inspected: 0.0,
                         tracked: 0.0,
@@ -201,8 +233,14 @@ impl Picture {
             if seen.heard {
                 contact.tracked += dt * 1.5;
             }
-            if seen.recognised || contact.tracked > SOUND_KNOWN {
+            if seen.detail >= Detail::Class || contact.tracked > SOUND_KNOWN {
                 contact.class = Some(ship.hull.class);
+            }
+            // Nothing may be told about the type of a boat: it could be a raider.
+            let is_navy = ship.hull.class.is_combatant();
+            if seen.detail == Detail::Type && is_navy && contact.model.is_none() {
+                contact.model = Some(ship.hull.model.clone());
+                contact.reach = Some(ship.equipment.air_reach());
             }
             if contact.class == Some(ShipClass::Fishing) && contact.standing == Standing::Unknown {
                 contact.inspected = if seen.close {
@@ -302,7 +340,7 @@ fn observe(
             distance: 0.0,
             heard: false,
             error: 10.0,
-            recognised: true,
+            detail: Detail::Class,
             close: false,
         });
     }
@@ -317,8 +355,8 @@ fn observe(
         }
         let way = ship.position - observer.position;
         let distance = way.length();
-        let mut offer = |source, error, recognised| {
-            improve(&mut best, source, error, distance, recognised);
+        let mut offer = |source, error, detail| {
+            improve(&mut best, source, error, distance, detail);
         };
         if let Some(sound) = sonar::listen(fleet, index, target)
             && is_clear(seabed, under(observer.position), under(ship.position))
@@ -332,7 +370,7 @@ fn observe(
             };
             audible = true;
             // Nothing else sounds like a submarine.
-            offer(Source::Sonar, error, ship.hull.dive.is_some());
+            offer(Source::Sonar, error, class_if(ship.hull.dive.is_some()));
         }
         let Some(height) = eye(observer).filter(|_| is_visible) else {
             continue;
@@ -350,51 +388,70 @@ fn observe(
             offer(
                 Source::Radar,
                 25.0 + distance * 0.002,
-                distance < RECOGNISED,
+                class_if(distance < RECOGNISED),
             );
         }
         if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
-            offer(Source::Visual, 50.0 + distance * 0.015, true);
+            offer(Source::Visual, 50.0 + distance * 0.015, Detail::Type);
             close |= distance < INSPECTION_RANGE;
         }
         if emits {
             heard.push(way);
         }
     }
-    for helicopter in &fleet.helicopters {
-        if !helicopter.is_airborne() || fleet.side_of(helicopter.home) != Some(side) {
-            continue;
+    for buoy in fleet.buoys.iter().filter(|buoy| buoy.side == side) {
+        let distance = buoy.position.distance(ship.position);
+        if distance < sonar::buoy_range(fleet, target, buoy.kind.range)
+            && is_clear(seabed, under(buoy.position), under(ship.position))
+        {
+            // It tells the direction. Several of them together tell the place.
+            let guess = SOUND_GUESS * (-tracked / BUOY_TRACKING_TIME).exp() + SOUND_ERROR;
+            let is_submarine = class_if(ship.hull.dive.is_some());
+            let error = 100.0 + distance * guess;
+            audible = true;
+            improve(&mut best, Source::Sonar, error, distance, is_submarine);
         }
-        let way = ship.position - helicopter.flat();
+    }
+    let helicopters = fleet.helicopters.iter();
+    let helicopters = helicopters
+        .filter(|h| h.is_airborne() && fleet.side_of(h.home) == Some(side))
+        .map(|h| (h.position, &h.airframe, h.is_listening()));
+    let planes = fleet.planes.iter();
+    let planes = planes
+        .filter(|plane| plane.is_airborne() && plane.side == side)
+        .map(|plane| (plane.position, &plane.airframe, false));
+    for (at, airframe, is_listening) in helicopters.chain(planes) {
+        let flat = Vec2::new(at.x, at.z);
+        let way = ship.position - flat;
         let distance = way.length();
-        let sonar = helicopter.airframe.sonar.as_ref();
-        let sonar = sonar.filter(|_| helicopter.is_listening());
+        let sonar = airframe.sonar.as_ref().filter(|_| is_listening);
         if sonar.is_some_and(|sonar| distance < sonar.range)
-            && is_clear(seabed, under(helicopter.flat()), under(ship.position))
+            && is_clear(seabed, under(flat), under(ship.position))
         {
             // The sonar hangs as deep as it has to. An echo needs no guessing.
             audible = true;
             let error = 40.0 + distance * 0.01;
-            let is_submarine = ship.hull.dive.is_some();
+            let is_submarine = class_if(ship.hull.dive.is_some());
             improve(&mut best, Source::Sonar, error, distance, is_submarine);
         }
-        let eye = helicopter.flat().extend(helicopter.position.y);
+        let eye = flat.extend(at.y);
         let horizon = horizon(eye.z, top.z);
         if !is_visible || distance > horizon * LISTENING || !is_clear(seabed, eye, top) {
             continue;
         }
-        let radar = helicopter.airframe.radar.as_ref();
+        let radar = airframe.radar.as_ref();
         let range = radar.map_or(0.0, |radar| radar.range);
-        if distance < horizon.min(range).min(radar_limit)
-            && !decoys.blocks(helicopter.flat(), ship.position)
-        {
+        if distance < horizon.min(range).min(radar_limit) && !decoys.blocks(flat, ship.position) {
             let error = 40.0 + distance * 0.003;
-            let recognised = distance < RECOGNISED;
-            improve(&mut best, Source::Radar, error, distance, recognised);
+            let detail = match radar.is_some_and(|radar| distance < radar.pictures) {
+                true => Detail::Type,
+                false => class_if(distance < RECOGNISED),
+            };
+            improve(&mut best, Source::Radar, error, distance, detail);
         }
         if distance < horizon.min(visibility * LOOKOUT).min(sight_limit) {
             let error = 50.0 + distance * 0.015;
-            improve(&mut best, Source::Visual, error, distance, true);
+            improve(&mut best, Source::Visual, error, distance, Detail::Type);
             close |= distance < INSPECTION_RANGE;
         }
         if emits {
@@ -416,7 +473,7 @@ fn observe(
         best = Some(Observation {
             source: Source::Passive,
             // Each type of radar sounds different.
-            recognised: true,
+            detail: Detail::Class,
             error: crossing.clamp(nearest * BEARING_ERROR, nearest * GUESS),
             distance: nearest,
             heard: false,
@@ -437,18 +494,21 @@ fn improve(
     source: Source,
     error: f32,
     distance: f32,
-    recognised: bool,
+    detail: Detail,
 ) {
-    let known = best.as_ref().is_some_and(|best| best.recognised);
+    let known = best.as_ref().map_or(Detail::Nothing, |best| best.detail);
+    let detail = detail.max(known);
     if best.as_ref().is_none_or(|best| error < best.error) {
         *best = Some(Observation {
             source,
             error,
             distance,
-            recognised: recognised || known,
+            detail,
             close: false,
             heard: false,
         });
+    } else if let Some(best) = best {
+        best.detail = detail;
     }
 }
 
@@ -468,16 +528,17 @@ fn under(place: Vec2) -> Vec3 {
     place.extend(-5.0)
 }
 
-/// Does `side` notice this missile, torpedo or helicopter right now?
+/// Does `side` notice this missile, torpedo or aircraft right now?
 pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seabed) -> bool {
     let at = projectile.position;
     let flat = Vec2::new(at.x, at.z);
     let is_torpedo = projectile.munition.role == Role::Torpedo;
-    // The crew of a helicopter is warned of missiles that come at it.
+    // The crew of an aircraft is warned of missiles that come at it.
     let is_warned = fleet.helicopters.iter().any(|helicopter| {
         fleet.side_of(helicopter.home) == Some(side) && helicopter.is_chased_by(projectile)
     });
-    if is_warned {
+    let plane = fleet.plane_of(side);
+    if is_warned || plane.is_some_and(|plane| plane.is_chased_by(projectile)) {
         return true;
     }
     fleet.ships.iter().enumerate().any(|(index, ship)| {
@@ -497,8 +558,12 @@ pub fn notices(side: Side, projectile: &Projectile, fleet: &Fleet, seabed: &Seab
         let range = ship.equipment.radar.as_ref().map_or(0.0, |r| r.range);
         let horizon = horizon(height, at.y.max(1.0));
         if projectile.is_aircraft() {
-            let on_radar = fleet.radar_on(index) && distance < range.min(AIRCRAFT_ON_RADAR);
-            let seen = distance < AIRCRAFT_IN_SIGHT || on_radar;
+            let (in_sight, in_reach) = match projectile.is_plane() {
+                true => (PLANE_IN_SIGHT, PLANE_ON_RADAR),
+                false => (AIRCRAFT_IN_SIGHT, AIRCRAFT_ON_RADAR),
+            };
+            let on_radar = fleet.radar_on(index) && distance < range.min(in_reach);
+            let seen = distance < in_sight || on_radar;
             let eye = ship.position.extend(height);
             return seen && distance < horizon && is_clear(seabed, eye, flat.extend(at.y));
         }

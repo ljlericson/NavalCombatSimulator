@@ -6,6 +6,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke};
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
 use crate::camera::Camera;
+use crate::command::Command;
 use crate::data::Side;
 use crate::scene::{Ray, Scene};
 use crate::theme;
@@ -22,6 +23,8 @@ pub const SELECTED_COLOR: Color32 = Color32::from_rgb(255, 200, 90);
 const CLICK_RADIUS: f32 = 14.0;
 /// Metres above the sea.
 const LABEL_HEIGHT: f32 = 75.0;
+/// Metres above the plane.
+const PLANE_LABEL_HEIGHT: f32 = 14.0;
 const MARK_HEIGHT: f32 = 50.0;
 
 /// Converts between the world and the screen.
@@ -108,14 +111,37 @@ impl Viewport {
     }
 }
 
-/// The name of each group above its ships. Returns the one that was clicked.
-pub fn group_labels(
-    context: &egui::Context,
-    view: &Viewport,
-    scene: &Scene,
-    selected: Option<usize>,
-) -> Option<usize> {
-    let mut clicked = None;
+/// Which label was clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    None,
+    Group(usize),
+    Plane,
+}
+
+/// The name of each group above its ships, and of the plane from the airbase.
+pub fn labels(context: &egui::Context, view: &Viewport, scene: &Scene, command: &Command) -> Label {
+    let mut clicked = Label::None;
+    let plane = scene.fleet.plane_of(Side::Ally);
+    // Not in front of it while the camera is with it.
+    let plane = plane.filter(|plane| plane.is_there() && !scene.is_watching());
+    if let Some(plane) = plane {
+        let place = plane.position + Vec3::Y * PLANE_LABEL_HEIGHT;
+        let color = match command.is_plane_selected() {
+            true => SELECTED_COLOR,
+            false => Color32::WHITE,
+        };
+        if label(
+            context,
+            view,
+            place,
+            &plane.airframe.name,
+            color,
+            usize::MAX,
+        ) {
+            clicked = Label::Plane;
+        }
+    }
     for (index, group) in scene.fleet.groups.iter().enumerate() {
         if !scene.may_command(index) {
             continue;
@@ -123,39 +149,50 @@ pub fn group_labels(
         let Some(center) = scene.fleet.center(index) else {
             continue; // no ships
         };
-        let Some(at) = view.to_screen(Vec3::new(center.x, LABEL_HEIGHT, center.y)) else {
-            continue;
-        };
-        if !view.rect.contains(at) {
-            continue;
-        }
-        let color = if selected == Some(index) {
+        let color = if command.selected_group() == Some(index) {
             SELECTED_COLOR
         } else if group.side == Side::Enemy {
             ENEMY_COLOR
         } else {
             Color32::WHITE
         };
-        let area = egui::Area::new(egui::Id::unique(("group label", index)))
-            .order(egui::Order::Background) // below every window
-            .fixed_pos(at)
-            .pivot(Align2::CENTER_BOTTOM)
-            .constrain(false)
-            .show(context, |ui| {
-                let text = egui::RichText::new(&group.name)
-                    .font(theme::display(14.0))
-                    .color(color);
-                let button = egui::Button::new(text)
-                    .fill(theme::BACK.gamma_multiply(0.75))
-                    .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
-                    .wrap_mode(egui::TextWrapMode::Extend);
-                ui.add(button).on_hover_text("Click to give orders")
-            });
-        if area.inner.clicked() {
-            clicked = Some(index);
+        let place = Vec3::new(center.x, LABEL_HEIGHT, center.y);
+        if label(context, view, place, &group.name, color, index) {
+            clicked = Label::Group(index);
         }
     }
     clicked
+}
+
+/// Returns true if it was clicked.
+fn label(
+    context: &egui::Context,
+    view: &Viewport,
+    place: Vec3,
+    name: &str,
+    color: Color32,
+    id: usize,
+) -> bool {
+    let at = view.to_screen(place);
+    let Some(at) = at.filter(|at| view.rect.contains(*at)) else {
+        return false;
+    };
+    let area = egui::Area::new(egui::Id::unique(("group label", id)))
+        .order(egui::Order::Background) // below every window
+        .fixed_pos(at)
+        .pivot(Align2::CENTER_BOTTOM)
+        .constrain(false)
+        .show(context, |ui| {
+            let text = egui::RichText::new(name)
+                .font(theme::display(14.0))
+                .color(color);
+            let button = egui::Button::new(text)
+                .fill(theme::BACK.gamma_multiply(0.75))
+                .stroke(Stroke::new(1.0, color.gamma_multiply(0.5)))
+                .wrap_mode(egui::TextWrapMode::Extend);
+            ui.add(button).on_hover_text("Click to give orders")
+        });
+    area.inner.clicked()
 }
 
 #[cfg(test)]

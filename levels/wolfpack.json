@@ -2,11 +2,11 @@
   "name": "Wolfpack",
   "sea_state": 3.5,
   "weather": {
-    "cloud_coverage": 0.6,
+    "cloud_coverage": 0.4,
     "cloud_base": 900,
     "visibility_km": 22,
-    "sun_heading": 250,
-    "sun_elevation": 22
+    "sun_heading": 200,
+    "sun_elevation": -22
   },
   "ships": [
     {
@@ -169,7 +169,7 @@
     }
   ],
   "battle": {
-    "briefing": "A heavily guarded convoy is on its way to the exit. Your two frigates could never stop it, but your submarines can: slip past the escorts, sink the supply ships, and disappear.",
+    "briefing": "A heavily guarded convoy is on its way to the exit. Your two frigates could never stop it, but your submarines can: slip past the escorts in the dark, sink the supply ships, and disappear.",
     "zones": [
       {
         "name": "Exit",

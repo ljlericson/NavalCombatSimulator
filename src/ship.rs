@@ -58,6 +58,8 @@ const CARGO_NAMES: [&str; 16] = [
 /// What a ship can do. Taken from its file.
 #[derive(Clone, Debug)]
 pub struct Hull {
+    /// What ships like this are called.
+    pub model: String,
     pub length: f32,
     pub beam: f32,
     pub draught: f32,
@@ -78,6 +80,7 @@ pub struct Hull {
 impl Hull {
     pub fn new(ship: &ShipDef) -> Self {
         Self {
+            model: ship.name.clone(),
             length: ship.length.clamp(5.0, 600.0),
             beam: ship.beam.clamp(2.0, 120.0),
             draught: ship.draught.clamp(0.0, 40.0),
@@ -734,6 +737,7 @@ mod tests {
 
     fn hull(length: f32, beam: f32) -> Hull {
         Hull {
+            model: String::new(),
             length,
             beam,
             draught: 5.0,
@@ -752,6 +756,7 @@ mod tests {
         let mut sea = Sea {
             wave_length,
             wave_height,
+            direction: 0.0,
             time: 0.0,
             ripples: &[],
         };
@@ -783,6 +788,7 @@ mod tests {
         let sea = Sea {
             wave_length: 10.0,
             wave_height: 0.0,
+            direction: 0.0,
             time: 0.0,
             ripples: &[],
         };

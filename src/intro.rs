@@ -11,13 +11,14 @@ use crate::theme;
 
 /// What each of them made, and who they are. The licences of the ship models ask
 /// for this. Links are in the README.
-const CREDITS: [(&str, &str); 10] = [
+const CREDITS: [(&str, &str); 11] = [
     ("USS Arleigh Burke", "Yi Tsung Lee"),
     (
-        "Type 26, Type 054A and Seahawk helicopter",
+        "Type 26, Type 054A, Seahawk and Poseidon",
         "Muhamad Mirza Arrafi",
     ),
     ("Hobart and Ticonderoga classes", "ammar_ssr"),
+    ("Type 055 class", "andertan"),
     ("Columbia-class submarine", "Anonuser383583934"),
     ("Container ship", "RM02"),
     ("Fishing boats", "gogiart"),
@@ -29,8 +30,7 @@ const CREDITS: [(&str, &str); 10] = [
     ("Barlow font", "The Barlow Project Authors"),
     ("Chakra Petch font", "The Chakra Petch Project Authors"),
 ];
-const LICENCES: &str =
-    "Models: CC BY 4.0, from Sketchfab.  Fonts: SIL Open Font License.  Links are in the README.";
+const LICENCES: &str = "Models: CC BY 4.0 (Type 055: CC BY-ND 4.0), from Sketchfab.  Fonts: SIL Open Font License.  Links are in the README.";
 /// Shown after them, in this order, and for how many seconds.
 const LOGOS: [(&str, f32); 2] = [
     ("assets/logos/linus_ericson_studios.png", 6.0),

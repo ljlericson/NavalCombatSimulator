@@ -6,11 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use egui::{Align2, ComboBox, DragValue, RichText, Ui};
 
 use crate::combat::scenario::{BattleDef, Goal, GoalDef, Intel, TaskForceDef};
-use crate::data::{Catalog, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, Side, limits};
-use crate::dev_menu::{WARNING, choose_helicopter};
+use crate::data::{
+    AirSupportDef, Catalog, Conditions, GroupRole, Level, ShipClass, ShipDef, ShipPlacement, Side,
+    limits,
+};
+use crate::dev_menu::{WARNING, choose_helicopter, choose_support, sea_name};
 use crate::navigation::Seabed;
 use crate::taskforce::{self, Pick, Picks, Report};
 use crate::theme;
+use crate::wind;
 
 const WIDTH: f32 = 460.0;
 /// What the standard way to load a ship is called.
@@ -25,8 +29,13 @@ pub struct Planning {
     rules: Option<TaskForceDef>,
     intel: Intel,
     picks: Picks,
+    /// The planes that the player can call.
+    support: Option<AirSupportDef>,
     enemy: Vec<ShipPlacement>,
+    enemy_support: Option<AirSupportDef>,
     pub report: Report,
+    /// `None` for those that the level was made with.
+    conditions: Option<Conditions>,
     seed: u32,
 }
 
@@ -43,13 +52,16 @@ impl Planning {
     pub fn new(level: &Level, catalog: &Catalog, seabed: &Seabed, last: Option<Self>) -> Self {
         let battle = level.battle.clone().unwrap_or_default();
         let last = last.filter(|last| last.designed == *level);
+        let conditions = last.as_ref().and_then(|last| last.conditions);
         let designed = level.clone();
         let level = &taskforce::with_submarine_groups(level, catalog);
-        let (rules, intel, picks) = match last {
-            Some(last) => (last.rules, last.intel, last.picks),
+        let (rules, intel, picks, support) = match last {
+            Some(last) => (last.rules, last.intel, last.picks, last.support),
             None => {
                 let picks = taskforce::as_placed(level, catalog);
-                (battle.taskforce, battle.intel, picks)
+                let mut support = level.air_support.iter();
+                let support = support.find(|s| s.side == Side::Ally).cloned();
+                (battle.taskforce, battle.intel, picks, support)
             }
         };
         let time = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -59,8 +71,11 @@ impl Planning {
             rules,
             intel,
             picks,
+            support,
             enemy: Vec::new(),
+            enemy_support: None,
             report: Report::default(),
+            conditions,
             seed: time.map_or(1, |time| time.subsec_nanos()),
         };
         planning.scout(catalog, seabed);
@@ -81,7 +96,15 @@ impl Planning {
     fn scout(&mut self, catalog: &Catalog, seabed: &Seabed) {
         let rules = self.rules.as_ref();
         self.enemy = taskforce::draw_enemy(&self.level, catalog, seabed, rules, self.seed);
+        self.enemy_support = taskforce::draw_support(&self.level, catalog, rules, self.seed);
         self.report = taskforce::report(&self.level, catalog, &self.enemy, self.intel, self.seed);
+        let has_planes = self.enemy_support.is_some();
+        let line = match self.intel {
+            Intel::Good | Intel::Exact if has_planes => "They can call a patrol plane",
+            Intel::Rough if has_planes => "There may be patrol planes",
+            _ => return,
+        };
+        self.report.lines.push(line.into());
     }
 
     /// Returns what to play once the player is ready.
@@ -105,6 +128,8 @@ impl Planning {
                 scroll.show(ui, |ui| {
                     goals(ui, battle, &self.level);
                     ui.separator();
+                    self.show_conditions(ui);
+                    ui.separator();
                     self.show_intel(ui, catalog, seabed);
                     ui.separator();
                     self.show_forces(ui, catalog, seabed);
@@ -127,20 +152,55 @@ impl Planning {
 
     fn start(&self, catalog: &Catalog, seabed: &Seabed) -> Start {
         let level = &self.level;
-        let picked = self
-            .is_picking()
-            .then(|| taskforce::deploy(level, catalog, seabed, &self.picks, &self.enemy));
+        let picked = self.is_picking().then(|| {
+            let support = self.support.iter().chain(&self.enemy_support);
+            let support: Vec<_> = support.cloned().collect();
+            taskforce::deploy(level, catalog, seabed, &self.picks, &self.enemy, &support)
+        });
         let disguised = taskforce::disguise(picked.as_ref().unwrap_or(level), self.seed);
-        match disguised.or(picked) {
+        let mut ready = disguised.or(picked);
+        if let Some(conditions) = self.conditions {
+            conditions.apply(ready.get_or_insert_with(|| self.designed.clone()));
+        }
+        match ready {
             Some(ready) => Start::With(Box::new(ready)),
             None => Start::AsPlaced,
         }
     }
 
+    /// The time of day and the weather.
+    fn show_conditions(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.strong("Conditions");
+            ui.selectable_value(&mut self.conditions, None, "As planned")
+                .on_hover_text("The weather that this battle was made with");
+            for conditions in Conditions::ALL {
+                ui.selectable_value(&mut self.conditions, Some(conditions), conditions.name())
+                    .on_hover_text(conditions.describe());
+            }
+        });
+        let mut level = Level {
+            sea_state: self.level.sea_state,
+            weather: self.level.weather.clone(),
+            ..Level::default()
+        };
+        if let Some(conditions) = self.conditions {
+            conditions.apply(&mut level);
+        }
+        ui.label(format!("   {}", forecast(&level)));
+    }
+
+    /// Of everything that the player takes along.
+    fn cost(&self, catalog: &Catalog) -> u32 {
+        let planes = self.support.iter();
+        let planes = planes.map(|support| taskforce::support_cost(support, catalog));
+        taskforce::cost(&self.picks, catalog) + planes.sum::<u32>()
+    }
+
     /// Why the battle can't begin.
     fn problem(&self, catalog: &Catalog) -> Option<String> {
         let rules = self.rules.as_ref()?;
-        let cost = taskforce::cost(&self.picks, catalog);
+        let cost = self.cost(catalog);
         let count: usize = self.picks.iter().map(Vec::len).sum();
         if cost > rules.points {
             Some(format!("{} points too many", cost - rules.points))
@@ -196,6 +256,12 @@ impl Planning {
         });
         if self.rules.is_some() {
             self.show_points(ui, catalog);
+            ui.add_space(4.0);
+            ui.strong("From the airbase");
+            let from = taskforce::airbase_direction(&self.level, Side::Ally);
+            let points = self.rules.as_ref().map_or(0, |rules| rules.points);
+            let left = Some(points.saturating_sub(self.cost(catalog)));
+            choose_support(ui, &mut self.support, Side::Ally, from, left, catalog);
             for group in 0..self.level.groups.len() {
                 let known = &self.level.groups[group];
                 if known.side == Side::Ally && known.role == GroupRole::Merchant {
@@ -214,6 +280,15 @@ impl Planning {
                 if group.side == Side::Ally && !is_empty {
                     ui.label(format!("   {}", self.describe_group(index, catalog)));
                 }
+            }
+            let mut planes = self.level.air_support.iter();
+            if let Some(support) = planes.find(|support| support.side == Side::Ally) {
+                let name = catalog.aircraft.get(&support.aircraft);
+                let name = name.map_or(&support.aircraft, |a| &a.short_name);
+                let count = support.sorties;
+                let load = support.loadout.as_ref();
+                let load = load.map_or(String::new(), |load| format!(", {load}"));
+                ui.label(format!("   From an airbase: {count} {name}{load}"));
             }
         }
         if self.rules != before {
@@ -243,7 +318,7 @@ impl Planning {
 
     /// How much both sides can spend.
     fn show_points(&mut self, ui: &mut Ui, catalog: &Catalog) {
-        let cost = taskforce::cost(&self.picks, catalog);
+        let cost = self.cost(catalog);
         let usual = taskforce::worth(&self.level, catalog, Side::Enemy);
         let Some(rules) = &mut self.rules else {
             return;
@@ -284,7 +359,7 @@ impl Planning {
         let supplies = self.level_ships(group, ShipClass::Supply, catalog);
         let total: usize = self.picks.iter().map(Vec::len).sum();
         let left = self.rules.as_ref().map_or(0, |rules| rules.points);
-        let left = left.saturating_sub(taskforce::cost(&self.picks, catalog));
+        let left = left.saturating_sub(self.cost(catalog));
         ui.add_space(4.0);
         ui.label(RichText::new(&self.level.groups[group].name).strong());
         if supplies > 0 {
@@ -340,6 +415,31 @@ impl Planning {
     }
 }
 
+/// "Night, wind SW 14 knots, slight sea, rain"
+fn forecast(level: &Level) -> String {
+    let weather = &level.weather;
+    let time = match weather.sun_elevation {
+        ..-6.0 => "Night",
+        -6.0..0.0 => "Twilight",
+        0.0..8.0 => "Low sun",
+        _ => "Daylight",
+    };
+    let wind = wind::describe(weather.wind(level.sea_state).mean);
+    let sea = sea_name(level.sea_state);
+    let mut text = format!("{time}, wind {wind}, {sea} sea");
+    if weather.rain > 0.0 {
+        text += if weather.rain < 0.4 {
+            ", light rain"
+        } else {
+            ", heavy rain"
+        };
+    }
+    if weather.lightning > 0.0 {
+        text += ", lightning";
+    }
+    text
+}
+
 fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
     let only_raiders = !taskforce::has_enemy_navy(level);
     ui.label(&battle.briefing);
@@ -390,6 +490,14 @@ fn goals(ui: &mut Ui, battle: &BattleDef, level: &Level) {
              it dips its sonar to find submarines and looks behind hills and the horizon. It can \
              drop torpedoes or fire missiles at ships, once you approve. It dodges missiles \
              and has some chaff and flares, but keep it away from warships.",
+        );
+        ui.add_space(4.0);
+        ui.weak(
+            "Buy a patrol plane, and call it in from the orders of any group. It arrives within \
+             minutes, stays for about four hours, and is a group of its own: double click it to fly \
+             along. Its radar sees almost every ship and tells which type it is, and its buoys \
+             listen for submarines. It attacks once you approve. Everybody hears its radar, and \
+             the missiles of warships reach it easily.",
         );
         ui.add_space(4.0);
         ui.weak(

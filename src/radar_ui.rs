@@ -10,16 +10,18 @@ use egui::{
 use glam::Vec2;
 
 use crate::combat::helicopters::PATROL_RADIUS;
+use crate::combat::planes::SEARCH_RADIUS;
 use crate::combat::sensors::{self, Contact, Source};
 use crate::combat::sonar;
-use crate::combat_ui::{contact_color, describe_contact, flying_helicopters, kind, merchant_color};
-use crate::command::{Command, bearing};
+use crate::combat_ui::{contact_color, describe_contact, flying_aircraft, kind, merchant_color};
+use crate::command::{Command, PANEL_WIDTH, bearing};
 use crate::data::{Level, ShipClass, Side, limits};
 use crate::navigation::Seabed;
 use crate::scene::Scene;
 use crate::ship::{KNOT, Ship};
 use crate::taskforce::Area;
 use crate::theme;
+use crate::wind;
 use crate::world_ui::{
     ENEMY_COLOR, HARMLESS_COLOR, OWN_COLOR, ROUTE_COLOR, SELECTED_COLOR, UNKNOWN_COLOR,
 };
@@ -399,7 +401,7 @@ impl RadarScope {
             painter.circle_filled(at, if map.is_large { 2.6 } else { 1.8 }, color);
         }
 
-        self.paint_helicopters(painter, map, scene, command);
+        self.paint_aircraft(painter, map, scene, command);
 
         let camera = scene.camera.position;
         let at = map.to_screen(Vec2::new(camera.x, camera.z));
@@ -410,45 +412,78 @@ impl RadarScope {
             let stroke = Stroke::new(1.0, Color32::from_white_alpha(120));
             painter.line_segment([at, at + edge], stroke);
         }
+        // On the whole screen, the orders cover the corner.
+        let mut free = map.rect;
+        if map.is_large {
+            free.set_right(free.right() - PANEL_WIDTH - 40.0);
+        }
+        wind_mark(painter, free, scene.environment.wind_now);
         let frame = Stroke::new(1.0, theme::EDGE);
         painter.rect_stroke(map.rect, 0.0, frame, StrokeKind::Inside);
     }
 
-    /// Those in the air, and where the selected group sent its own.
-    fn paint_helicopters(
-        &self,
-        painter: &egui::Painter,
-        map: Map,
-        scene: &Scene,
-        command: &Command,
-    ) {
+    /// Those in the air, and where they were sent.
+    fn paint_aircraft(&self, painter: &egui::Painter, map: Map, scene: &Scene, command: &Command) {
         let selected = command.selected_group();
         let group = selected.filter(|&group| scene.may_command(group));
         if let Some(group) = group
             && let Some(patrol) = scene.fleet.groups[group].patrol
             && scene.fleet.has_helicopter(group)
         {
-            let at = map.to_screen(patrol);
-            let radius = PATROL_RADIUS / map.scale;
             let color = SELECTED_COLOR.gamma_multiply(0.7);
-            painter.circle_stroke(at, radius, Stroke::new(1.0, color));
-            if self.layers.names {
-                let above = at - Size::new(0.0, radius + 2.0);
-                let font = theme::display(11.0);
-                painter.text(above, Align2::CENTER_BOTTOM, "Patrol", font, color);
-            }
+            self.paint_area(painter, map, patrol, PATROL_RADIUS, "Patrol", color);
         }
-        for (side, place, text) in flying_helicopters(scene) {
-            let color = if side == Side::Ally {
+        // The other side's plans and buoys are none of the player's business.
+        let plane = scene.fleet.plane_of(Side::Ally);
+        if let Some(area) = plane.and_then(|plane| plane.area) {
+            let color = OWN_COLOR.gamma_multiply(0.6);
+            self.paint_area(painter, map, area, SEARCH_RADIUS, "Patrol plane", color);
+        }
+        for buoy in scene.fleet.buoys.iter().filter(|b| b.side == Side::Ally) {
+            let at = map.to_screen(buoy.position);
+            let color = OWN_COLOR.gamma_multiply(0.7);
+            painter.circle_stroke(at, 2.0, Stroke::new(1.0, color));
+        }
+        for (flying, text) in flying_aircraft(scene) {
+            let is_own = flying.side == Side::Ally;
+            let color = if is_own && flying.is_plane() && command.is_plane_selected() {
+                SELECTED_COLOR
+            } else if is_own {
                 OWN_COLOR
             } else {
                 ENEMY_COLOR
             };
-            let at = map.to_screen(Vec2::new(place.x, place.z));
-            helicopter_mark(painter, at, color);
+            let at = map.to_screen(flying.flat());
+            match flying.is_plane() {
+                true => {
+                    let velocity = Vec2::new(flying.velocity.x, flying.velocity.z);
+                    plane_mark(painter, at, velocity, color);
+                }
+                false => helicopter_mark(painter, at, color),
+            }
             if map.is_large && self.layers.names && command.map.range < NAMES_RANGE {
                 label(painter, at, &text, color);
             }
+        }
+    }
+
+    /// The circle that aircraft search.
+    fn paint_area(
+        &self,
+        painter: &egui::Painter,
+        map: Map,
+        place: Vec2,
+        radius: f32,
+        name: &str,
+        color: Color32,
+    ) {
+        let at = map.to_screen(place);
+        let radius = radius / map.scale;
+        painter.circle_stroke(at, radius, Stroke::new(1.0, color));
+        if self.layers.names {
+            let above = at - Size::new(0.0, radius + 2.0);
+            let font = theme::display(11.0);
+            painter.text(above, Align2::CENTER_BOTTOM, name, font, color);
         }
     }
 
@@ -603,28 +638,29 @@ impl RadarScope {
     ) {
         let shift = response.ctx.input(|i| i.modifiers.shift);
         let selected = command.selected_group();
-        let selected = selected.filter(|&group| scene.may_command(group));
+        let can_send =
+            command.is_plane_selected() || selected.is_some_and(|group| scene.may_command(group));
+        let center = command.center(scene).filter(|_| can_send);
         if let Some(at) = response.hover_pos() {
             let place = map.to_world(at);
-            if let Some(group) = selected.filter(|_| command.is_choosing_place()) {
-                if let Some(center) = scene.fleet.center(group) {
+            if can_send && command.is_choosing_place() {
+                if let Some(center) = center {
                     let stroke = Stroke::new(2.0, SELECTED_COLOR);
                     dashes(painter, map.to_screen(center), at, stroke);
                 }
-                command.describe_place(painter, scene, group, place, at);
+                command.describe_place(painter, scene, place, at);
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
             } else if response.dragged() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
             } else if let Some(contact) = contact_at(map, at, scene) {
-                let from = selected.and_then(|group| scene.fleet.center(group));
                 let picture = scene.battle.picture(Side::Ally);
                 if let Some(contact) = picture.contact(contact) {
-                    let from = from.unwrap_or(map.center);
+                    let from = center.unwrap_or(map.center);
                     note(painter, at, &describe_contact(contact, from));
                 }
                 response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             } else if map.is_large
-                && let Some(from) = selected.and_then(|group| scene.fleet.center(group))
+                && let Some(from) = center
             {
                 let way = place - from;
                 let text = format!("{:.1} km, {:03.0}°", way.length() / 1000.0, bearing(way));
@@ -636,7 +672,7 @@ impl RadarScope {
         let Some(at) = response.interact_pointer_pos() else {
             return;
         };
-        if response.secondary_clicked() && selected.is_some() {
+        if response.secondary_clicked() && can_send {
             command.send(map.to_world(at), shift, level, scene);
             return;
         }
@@ -649,6 +685,12 @@ impl RadarScope {
         }
         if let Some(contact) = contact_at(map, at, scene) {
             command.select_contact(contact, scene);
+            return;
+        }
+        let plane = scene.fleet.plane_of(Side::Ally);
+        let plane = plane.filter(|plane| plane.is_there());
+        if plane.is_some_and(|plane| map.to_screen(plane.flat()).distance(at) < CLICK_RADIUS) {
+            command.select_plane();
             return;
         }
         let groups = 0..scene.fleet.groups.len();
@@ -699,7 +741,7 @@ fn zoom_buttons(ui: &mut egui::Ui, view: &mut MapView) {
 /// What the signs mean.
 fn legend(ui: &mut egui::Ui) {
     type Sign = fn(&egui::Painter, Pos2);
-    let signs: [(Sign, &str); 8] = [
+    let signs: [(Sign, &str); 10] = [
         (
             |painter, at| own_sign(painter, at, OWN_COLOR, false),
             "Own ship",
@@ -727,6 +769,16 @@ fn legend(ui: &mut egui::Ui) {
         (
             |painter, at| helicopter_mark(painter, at, OWN_COLOR),
             "Helicopter",
+        ),
+        (
+            |painter, at| plane_mark(painter, at, Vec2::X, OWN_COLOR),
+            "Patrol plane",
+        ),
+        (
+            |painter, at| {
+                painter.circle_stroke(at, 2.0, Stroke::new(1.0, OWN_COLOR));
+            },
+            "Sonar buoy",
         ),
         (
             |painter, at| {
@@ -766,10 +818,13 @@ fn middle(scene: &Scene, command: &Command) -> Vec2 {
     let selected = command.selected_group();
     let selected = selected.filter(|&group| scene.may_command(group));
     let near = || scene.anchor().and_then(|ship| scene.fleet.group_of(ship));
-    selected
+    let group = selected
         .or_else(near)
-        .and_then(|group| scene.fleet.center(group))
-        .unwrap_or_default()
+        .and_then(|group| scene.fleet.center(group));
+    let plane = command
+        .center(scene)
+        .filter(|_| command.is_plane_selected());
+    plane.or(group).unwrap_or_default()
 }
 
 /// The number of the contact under the cursor.
@@ -845,6 +900,22 @@ fn grid(painter: &egui::Painter, map: Map, origin: Vec2, range: f32) {
         };
         let at = center + way * (radius - 15.0);
         painter.text(at, Align2::CENTER_CENTER, name, theme::display(size), WORDS);
+    }
+}
+
+/// An arrow in the corner that points where the wind blows, and its strength.
+fn wind_mark(painter: &egui::Painter, area: Rect, wind: Vec2) {
+    let text = format!("Wind {}", wind::describe(wind));
+    let font = FontId::proportional(10.5);
+    let galley = painter.layout_no_wrap(text, font, WORDS);
+    let corner = area.right_top() + Size::new(-22.0 - galley.size().x, 5.0);
+    let back = Rect::from_min_max(corner, Pos2::new(area.right(), corner.y + galley.size().y));
+    painter.rect_filled(back.expand(3.0), 0.0, SEA);
+    painter.galley(corner, galley, WORDS);
+    if wind.length() > 0.5 {
+        let way = Size::new(wind.x, wind.y).normalized();
+        let tail = Pos2::new(area.right() - 11.0, back.center().y) - way * 6.0;
+        painter.arrow(tail, way * 12.0, Stroke::new(1.2, WORDS));
     }
 }
 
@@ -997,6 +1068,21 @@ fn helicopter_mark(painter: &egui::Painter, at: Pos2, color: Color32) {
         painter.line_segment([at - blade, at + blade], Stroke::new(1.3, color));
     }
     painter.circle_filled(at, 2.4, color);
+}
+
+/// Seen from above: a hull, wings and a tail, pointing where it flies.
+fn plane_mark(painter: &egui::Painter, at: Pos2, velocity: Vec2, color: Color32) {
+    let way = velocity.normalize_or(-Vec2::Y);
+    let forward = Size::new(way.x, way.y);
+    let side = forward.rot90();
+    let stroke = Stroke::new(1.6, color);
+    painter.line_segment([at - forward * 6.0, at + forward * 7.0], stroke);
+    for (along, back, half) in [(1.5, -3.0, 8.0), (-5.0, -7.0, 3.0)] {
+        for half in [half, -half] {
+            let tip = at + forward * back + side * half;
+            painter.line_segment([at + forward * along, tip], stroke);
+        }
+    }
 }
 
 fn ship_mark(painter: &egui::Painter, map: Map, ship: &Ship, color: Color32) {

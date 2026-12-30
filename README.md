@@ -32,6 +32,13 @@ want to make.
   over the horizon and behind hills. It drops torpedoes on submarines or fires missiles at
   ships, once you approve. It has to come back for fuel and weapons. It can be shot down,
   but it dives, dodges and releases chaff and flares when a missile comes at it.
+- **A patrol plane from an airbase.** Buy a P-8 Poseidon before the battle, loaded to
+  patrol or to strike, and call it in when you need it. It flies in from outside the map and
+  stays for up to four hours. It is a group of its own: give it orders, or look at it and fly
+  along. Its radar finds and names ships across nearly the whole battlefield, and its sonar
+  buoys listen for submarines. It attacks with torpedoes or Harpoons once you approve. The
+  crew keeps out of reach of the warships it knows, unless you send it closer. Its radar can
+  be heard, and the enemy may have one too.
 - **Groups on automatic.** With many groups to look after, let some of them defend
   themselves: they shoot down missiles, run from torpedoes, send
   their helicopters on patrol and suggest targets. They
@@ -49,7 +56,16 @@ want to make.
   them. The enemy commander plays by the same rules.
 - **Damage that matters.** Ships burn, flood, lose equipment, list and sink.
 - **Water that reacts.** Waves move the ships, hulls push the water aside and leave a
-  wake, and explosions throw it up and send out rings.
+  wake, and explosions throw it up and send out rings. The waves never repeat, however far
+  you zoom out.
+- **Wind and weather.** The wind turns, drops and gusts all the time. It carries the clouds,
+  bends columns of smoke, breaks the waves into white caps and tears spray off them. There
+  is rain, lightning and fog.
+- **Day and night.** Every battle can be fought at sunrise, by day, at sunset, by moonlight
+  or in a storm, or as it was planned. At night and in rain, lookouts don't see far. Your
+  ships and aircraft carry lights as they do in reality; the enemy's warships sail dark.
+- **Smoke you can't see through.** Smoke, fire and spray are volumes that light shines
+  through and that cast shadows. They rise, drift and thin out.
 - **Real terrain** from elevation data, up to 100 km across, and volumetric clouds. Fight
   in Cook Strait, the Hauraki Gulf, Wellington harbour or between the mountains of Milford
   Sound.
@@ -79,6 +95,13 @@ want to make.
 | ![A Seahawk hovers low above the sea](docs/helicopter.jpg) | ![A frigate between the steep mountains of Milford Sound](docs/milford.jpg) |
 | A Seahawk listens for submarines | Milford Sound |
 
+| | |
+|---|---|
+| ![Two missiles leave a destroyer at night](docs/night.jpg) | ![A frigate in a storm, with lightning behind it](docs/storm.jpg) |
+| A launch by moonlight | A storm |
+
+![Flying along with a Poseidon patrol plane, which asks to fire at a frigate](docs/poseidon.jpg)
+
 ![The tactical map of the attack on Wellington harbour](docs/map.jpg)
 
 ![A missile hits a destroyer](docs/hit.jpg)
@@ -102,18 +125,18 @@ skips all of that.
 | Level | |
 |---|---|
 | `levels/fleet_action.json` | Two task forces on the open sea, and a submarine of your own. Start here. |
-| `levels/submarine_hunt.json` | Bring a convoy through waters where enemy submarines are waiting. |
-| `levels/wolfpack.json` | Two submarines against a heavily guarded convoy. |
+| `levels/submarine_hunt.json` | Bring a convoy through waters where enemy submarines are waiting, with a patrol plane to help. |
+| `levels/wolfpack.json` | Two submarines against a heavily guarded convoy, at night. |
 | `levels/shipping_lane.json` | Protect eight cargo ships from raiders that look like fishing boats. |
-| `levels/cook_strait_crossing.json` | Bring supply ships through Cook Strait, on a map 96 km across. |
+| `levels/cook_strait_crossing.json` | Bring supply ships through Cook Strait at sunset, on a map 96 km across. |
 | `levels/cook_strait_narrows.json` | Keep control of the narrowest part of Cook Strait. |
 | `levels/milford_sound.json` | Find the ships that hide between the mountains of Fiordland. |
 | `levels/hauraki_gulf.json` | Protect the shipping lanes to Auckland from raiders. |
 | `levels/wellington_assault.json` | Take Wellington harbour from its defenders. |
 | `levels/wellington_defence.json` | Hold the harbour against a larger force. |
-| `levels/escort_convoy.json` | Bring three supply ships across 70 km of open sea. |
+| `levels/escort_convoy.json` | Bring three supply ships across 70 km of open sea, from sunrise on. |
 | `levels/escort_replenishment.json` | Protect two supply ships for an hour. |
-| `levels/escort_raid.json` | Stop an enemy convoy. |
+| `levels/escort_raid.json` | Stop an enemy convoy in a storm. |
 | `levels/wellington_exercise.json` | No enemy, just sailing. |
 
 ## Controls
@@ -125,13 +148,28 @@ skips all of that.
 | Click | Select a ship, group or contact |
 | Shift + click | Select more ships, or add several destinations in a row |
 | Double click | Select a ship's whole group; in the list of groups, look at it |
+| Double click on the patrol plane, or Look at | Fly along with it: hold the right mouse button to look around. Esc or Leave brings you back |
+| Search..., then click on the map or the sea | Send the patrol plane there |
 | M | The map on the whole screen, and back |
 | Drag, scroll on the map | Look around and zoom |
 | Right click on the map | Send the selected group there; with Shift, after its other orders |
 | Patrol..., then click on the map or the sea | Send the group's helicopters there; Recall brings them back. Both also break off an attack |
 | Space | Stop and start the clock |
-| Esc | Cancel, close the map or deselect; if there is nothing to cancel, the pause menu |
+| Esc | Cancel, leave the patrol plane, close the map or deselect; if there is nothing to cancel, the pause menu |
 | F1 | Level editor |
+
+## Graphics settings
+
+The home screen and the pause menu have four presets, and every part can be changed on its
+own under **Graphics details**. The first time, the game picks one that suits the graphics
+card.
+
+| Preset | For | |
+|---|---|---|
+| Low | Laptops without a graphics card of their own | Fewer pixels, simple smoke, no shadows of ships |
+| Medium | Older graphics cards | Shadows of ships |
+| High | Most graphics cards | Sun rays, glare and soft shadows in corners |
+| Ultra | Fast graphics cards with a lot of memory | More pixels, sharp clouds and smoke |
 
 ## Making your own
 
@@ -141,7 +179,10 @@ Everything is JSON, and mistakes are reported in the editor.
 - `assets/ships/<name>/ship.json`: a glTF model, its size, radar, sonar, weapons and
   loadouts
 - `assets/aircraft/<name>/aircraft.json`: helicopters, with their rotors, radar, dipping
-  sonar, loads, `decoys` (chaff and flares) and price
+  sonar, loads, `decoys` (chaff and flares) and price. Planes have `"airbase": true`,
+  sonobuoys (`buoys`) instead of the dipping sonar, `endurance` in minutes over the
+  battle, and `turnaround`, the minutes until the next one is ready. `pictures` of a radar is
+  from how many metres away it sees which type a warship is
 - `levels/`: levels, easiest to make in the editor. A group can start with `"automatic"`,
   `"towing"` (both `true` or `false`) and `"depth"` (`"surface"`, `"periscope"` or `"deep"`)
 - `assets/audio/`: the music, which isn't included yet; without it the game only has
@@ -190,6 +231,30 @@ In a level, a ship gets its helicopter with
 the usual load. A group can start with the orders `"patrol 5000 -8000"` (metres east and
 south of the middle of the map) and `"recall helicopters"`.
 
+Planes from an airbase belong to a side, not to a ship. `sorties` is how many times one can
+come, and `from` the direction of the airbase:
+
+```json
+"air_support": [{ "side": "ally", "aircraft": "p8_poseidon", "sorties": 1, "from": 270 }]
+```
+
+The `weather` of a level can have these values. All are optional:
+
+```json
+"weather": {
+  "cloud_coverage": 0.9, "cloud_base": 850, "visibility_km": 14,
+  "sun_heading": 60, "sun_elevation": 26,
+  "wind_knots": 35, "wind_from": 280,
+  "rain": 0.6, "lightning": 0.5
+}
+```
+
+- `cloud_coverage`, `rain` and `lightning` go from 0 to 1.
+- `sun_elevation`: degrees above the horizon. Below 0 it is night. The sun moves on during
+  the battle.
+- `wind_knots`: without it, the wind is as strong as it takes to raise the `sea_state`. White
+  caps start at about 10 knots. `wind_from` is a compass direction.
+
 In `assets/weapons.json`, missiles with the role `point_defence` are for CIWS, and are fired
 without asking. `length` is how long a missile is in metres.
 
@@ -212,13 +277,14 @@ Work in progress. These are the warships:
 | | Points | Helicopter | CIWS |
 |---|---|---|---|
 | Ticonderoga cruiser | 14 | yes | guns |
+| Type 055 destroyer | 12 | | guns and missiles |
 | Arleigh Burke destroyer | 10 | | guns |
 | Hobart destroyer | 8 | yes | guns |
 | Type 26 frigate | 7 | yes | guns |
 | Type 054A frigate | 5 | | missiles |
 | Columbia submarine | 10 | | |
 
-A helicopter costs 2 points. The weapons and sonars are estimates. The real Columbia
+A helicopter costs 2 points, and each flight of a Poseidon 8. The weapons and sonars are estimates. The real Columbia
 class carries ballistic missiles; here it is armed as an attack submarine.
 Planned: more ships and aircraft, carriers, and a small local language model that plans
 for the enemy.
@@ -241,7 +307,14 @@ Run the tests with `cargo test`.
   and ["US+CG-52+ Bunker+ Hill"](https://sketchfab.com/3d-models/uscg-52-bunker-hill-4e2846e8ed754e29929d116f005bee1d)
   by [ammar_ssr](https://sketchfab.com/ammar_ssr), licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Destroyer model: ["Type 055 Renhai class destroyer [Free]"](https://sketchfab.com/3d-models/type-055-renhai-class-destroyer-free-c0a3c5cb49fd4b688b65e4f3a18b5917)
+  by [andertan](https://sketchfab.com/andertan), licensed under
+  [CC BY-ND 4.0](http://creativecommons.org/licenses/by-nd/4.0/). The files are unmodified,
+  and changed versions of them may not be shared
 - Helicopter model: ["SH-60B Seahawk Helicopter"](https://sketchfab.com/3d-models/sh-60b-seahawk-helicopter-558373489bc145e292342efbe4b982ed)
+  by Muhamad Mirza Arrafi, licensed under
+  [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
+- Patrol plane model: ["Boeing P-8 Poseidon"](https://sketchfab.com/3d-models/boeing-p-8-poseidon-3fc134024b69403bb5df5ab3aff48919)
   by Muhamad Mirza Arrafi, licensed under
   [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/)
 - Missile model: ["Kh-38MT air-to-ground missile"](https://sketchfab.com/3d-models/kh-38mt-air-to-ground-missile-559e695e8ade454eb575745cc1213ab9)

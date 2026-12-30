@@ -15,6 +15,8 @@ const LAYER: f32 = 60.0;
 const THROUGH_LAYER: f32 = 0.5;
 /// Nothing is heard from further away than this, however loud it is.
 const FURTHEST: f32 = 40_000.0;
+/// The same for buoys, which are small.
+const FURTHEST_BUOY: f32 = 14_000.0;
 /// Extra noise of active sonar. It tells everybody where it comes from.
 const PING: f32 = 4.0;
 /// How much of the towed sonar has to be out before it is of any use.
@@ -78,6 +80,12 @@ pub fn hearing_range(listener: &Ship, source: &Ship, noise: f32) -> f32 {
 /// itself. 0 if it can't hear any.
 pub fn reach(ship: &Ship) -> f32 {
     hearing_range(ship, ship, 1.0)
+}
+
+/// How far away a buoy that hears usual noise from `range` hears a ship. It hangs
+/// below the layer or above it, wherever it hears more.
+pub fn buoy_range(fleet: &Fleet, target: usize, range: f32) -> f32 {
+    (range * noise(fleet, target)).min(FURTHEST_BUOY)
 }
 
 /// What one ship hears of another right now, if anything.

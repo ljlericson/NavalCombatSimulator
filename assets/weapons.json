@@ -58,6 +58,17 @@
       "hit_chance": 0.8,
       "seeker": "sound"
     },
+    "mk54": {
+      "name": "Mk 54 torpedo",
+      "role": "torpedo",
+      "range": 12000,
+      "min_range": 400,
+      "speed": 22,
+      "warhead": 44,
+      "seeker_range": 1700,
+      "hit_chance": 0.85,
+      "seeker": "sound"
+    },
     "5in": {
       "name": "5-inch shells",
       "role": "shell",
@@ -285,6 +296,37 @@
       "hit_chance": 0.82,
       "seeker": "infrared",
       "length": 3.0
+    },
+    "hhq9": {
+      "name": "HHQ-9B",
+      "role": "interceptor",
+      "range": 130000,
+      "min_range": 4000,
+      "speed": 1100,
+      "warhead": 180,
+      "hit_chance": 0.45,
+      "length": 6.8
+    },
+    "yj18": {
+      "name": "YJ-18",
+      "role": "anti_ship",
+      "range": 400000,
+      "min_range": 6000,
+      "speed": 270,
+      "altitude": 10,
+      "warhead": 300,
+      "seeker_range": 14000,
+      "hit_chance": 0.86,
+      "seeker": "radar",
+      "length": 8.2
+    },
+    "130mm": {
+      "name": "130 mm shells",
+      "role": "shell",
+      "range": 28000,
+      "speed": 520,
+      "warhead": 4.0,
+      "spread": 0.004
     }
   },
   "mounts": {
@@ -463,6 +505,33 @@
       "rate": 12,
       "accepts": [
         "ram"
+      ]
+    },
+    "pj38": {
+      "name": "H/PJ-38 gun",
+      "kind": "gun",
+      "rate": 35,
+      "accepts": [
+        "130mm"
+      ]
+    },
+    "pj11": {
+      "name": "H/PJ-11 CIWS",
+      "kind": "ciws",
+      "rate": 10000,
+      "stopping_power": 0.16,
+      "accepts": [
+        "30mm"
+      ]
+    },
+    "uvls": {
+      "name": "Universal VLS",
+      "kind": "vls",
+      "rate": 60,
+      "accepts": [
+        "hhq9",
+        "yj18",
+        "yu8"
       ]
     }
   }

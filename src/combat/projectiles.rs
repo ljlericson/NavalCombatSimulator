@@ -8,7 +8,7 @@ use crate::combat::damage::Hit;
 use crate::combat::decoys::Decoys;
 use crate::combat::random::Random;
 use crate::combat::sensors;
-use crate::combat::weapons::{MountKind, Munition, Role, Seeker};
+use crate::combat::weapons::{MountKind, Munition, PLANE, Role, Seeker};
 use crate::data::Side;
 use crate::effects::{Effects, Engine};
 use crate::fleet::Fleet;
@@ -113,7 +113,7 @@ pub enum Impact {
     },
     /// A missile of this side was shot down.
     ShotDown { side: Side },
-    /// The helicopter with this id was hit.
+    /// The helicopter or plane with this id was hit.
     Aircraft { id: u32, side: Side },
 }
 
@@ -137,7 +137,20 @@ impl Projectile {
         }
     }
 
-    /// Is it a helicopter that others can shoot at?
+    /// "helicopter" or "patrol plane"
+    pub fn aircraft_kind(&self) -> &'static str {
+        match self.is_plane() {
+            true => "patrol plane",
+            false => "helicopter",
+        }
+    }
+
+    /// Is it an aircraft that needs a runway?
+    pub fn is_plane(&self) -> bool {
+        self.is_aircraft() && self.munition.id == PLANE
+    }
+
+    /// Is it a helicopter or a plane that others can shoot at?
     pub fn is_aircraft(&self) -> bool {
         self.munition.role == Role::Aircraft
     }
@@ -228,6 +241,9 @@ impl Projectile {
     }
 }
 
+/// Instead of the index of a ship, for what a plane fired: see `Projectile::by`.
+pub const NOBODY: usize = usize::MAX;
+
 impl Projectiles {
     /// Launch from the ship `by`. `direction` is where the launcher points.
     /// Upright ones point up.
@@ -269,7 +285,7 @@ impl Projectiles {
         });
     }
 
-    /// Show others where a helicopter is, so that they can notice it and shoot at
+    /// Show others where a helicopter or plane is, so that they can notice it and shoot at
     /// it. `flight` is the number it had until now, and `place` where it is and
     /// how fast it moves, if it is in the air. Returns its number.
     pub fn follow(

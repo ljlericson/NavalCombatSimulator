@@ -402,6 +402,7 @@ mod tests {
         let sea = Sea {
             wave_length: 10.0,
             wave_height: 0.1,
+            direction: 0.0,
             time: 0.0,
             ripples: &[],
         };

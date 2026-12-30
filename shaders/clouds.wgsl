@@ -10,9 +10,12 @@ const FADE_START = 8.0;
 const FADE_END = 32.0;
 const LIGHT_MARCH = 0.6;
 
-const SUN_LIGHT = vec3f(1.0, 0.95, 0.86) * 17.0;
-const AMBIENT_TOP = vec3f(0.62, 0.74, 0.92) * 0.9;
-const AMBIENT_BOTTOM = vec3f(0.36, 0.44, 0.56) * 0.6;
+const SUN_LIGHT = 14.0;
+const AMBIENT_TOP = 1.75;
+const AMBIENT_BOTTOM = 0.75;
+// Metres that lightning lights up inside a cloud.
+const BOLT_REACH = 4200.0;
+const BOLT_COLOR = vec3f(0.72, 0.8, 1.0) * 5.0;
 
 // How much cloud lies between here and the sun.
 fn sun_optical_depth(position: vec3f) -> f32 {
@@ -23,7 +26,7 @@ fn sun_optical_depth(position: vec3f) -> f32 {
         let x = f32(i) / f32(LIGHT_STEPS);
         let distance = LIGHT_MARCH * x * x;
         let middle = (previous + distance) * 0.5 * thickness();
-        total += density(position + frame.sun_direction * middle, false) * (distance - previous);
+        total += density(position + frame.light_direction * middle, false) * (distance - previous);
         previous = distance;
     }
     return total * EXTINCTION;
@@ -86,10 +89,14 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
         discard;
     }
 
-    let cos_angle = dot(direction, frame.sun_direction);
+    let cos_angle = dot(direction, frame.light_direction);
     let offset = jitter(in.position.xy);
     // Inside the layer, take shorter steps close to the camera.
     let evenness = saturate(range.x / thickness());
+
+    // Rain clouds are so thick that little light reaches their underside.
+    let above = sky_light(vec3f(0.0, 1.0, 0.0)) * AMBIENT_TOP / (1.0 + 0.7 * frame.overcast);
+    let below = sky_light(vec3f(0.0, -0.2, 0.0)) * AMBIENT_BOTTOM + above * 0.22 * (1.0 - 0.6 * frame.rain);
 
     var light = vec3f(0.0);
     var transmittance = 1.0;
@@ -108,8 +115,12 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
             continue;
         }
 
-        let sun = SUN_LIGHT * sunlight(sun_optical_depth(position), cos_angle);
-        let ambient = mix(AMBIENT_BOTTOM, AMBIENT_TOP, layer_height(position));
+        let sun = frame.cloud_light * SUN_LIGHT * sunlight(sun_optical_depth(position), cos_angle);
+        var ambient = mix(below, above, layer_height(position));
+        if frame.bolt.w > 0.0 {
+            let near = length(position.xz - frame.bolt.xy) / BOLT_REACH;
+            ambient += BOLT_COLOR * exp(-near * near) * frame.bolt.w * frame.glow * (0.3 + cloud);
+        }
         let step_transmittance = exp(-cloud * EXTINCTION * step / thickness());
         let visible = transmittance * (1.0 - step_transmittance);
 
@@ -126,9 +137,14 @@ fn fs_main(in: ScreenVertex) -> @location(0) vec4f {
         discard;
     }
 
-    // Compress bright values smoothly instead of clipping them.
-    let color = 1.0 - exp(-light / weight_sum);
-    let distance = distance_sum / weight_sum / thickness();
+    // Compress bright values smoothly, or the edges would blind the player.
+    let limit = 1.7 / max(frame.exposure, 1.0);
+    var color = limit * (1.0 - exp(-light / weight_sum / limit));
+    let away = distance_sum / weight_sum;
+    let distance = away / thickness();
     let alpha = (1.0 - transmittance) * (1.0 - smoothstep(FADE_START, FADE_END, distance));
+    // Rain and mist hide them like everything else.
+    let hidden = select(haze_amount(away * 0.55), haze_before_sky(direction), direction.y > 0.0);
+    color = mix(color, horizon_color(direction), hidden);
     return vec4f(color * alpha, alpha); // premultiplied
 }

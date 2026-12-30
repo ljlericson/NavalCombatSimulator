@@ -1,19 +1,35 @@
-//! Smoke, fire, spray and tracers: pictures that always face the camera, with a
-//! little physics each. Only the rings on the water that explosions leave
+//! Smoke, fire, spray and tracers: small clouds and lights with a little physics
+//! each. The wind carries them off and tears them apart. How they are drawn is in
+//! `effects_renderer.rs`. Only the rings on the water that explosions leave
 //! behind matter to the ships.
 
 use glam::{Vec2, Vec3};
 
 use crate::combat::random::Random;
-use crate::shader::{self, Layouts, shader_source};
 use crate::ship::Ship;
-use crate::sprites;
-use crate::waves::{MOST_RIPPLES, Ripple};
+use crate::waves::{MOST_RIPPLES, Ripple, Sea};
+use crate::wind;
 
 /// More than this are never shown at once.
-const MOST: usize = 24_000;
-/// Carries smoke away. Metres per second.
-const WIND: Vec3 = Vec3::new(3.0, 0.0, 1.0);
+pub const MOST: usize = 24_000;
+/// Seconds of battle after which they are moved, if not sooner.
+const LONGEST_STEP: f32 = 0.1;
+/// How quickly smoke mixes with the air around it: metres per second that a puff
+/// grows, without wind and for each metre per second of it.
+const MIXING: f32 = 0.35;
+const MIXING_IN_WIND: f32 = 0.055;
+/// How much thinner a puff gets as it grows. 2 would keep all of the smoke, but
+/// it also leaves through the sides.
+const THINNING: f32 = 1.7;
+/// Eddies: metres from one to the next, and how fast the air turns in them as a
+/// share of the wind. Puffs close together are moved alike, so trails bend.
+const EDDIES: [[f32; 2]; 3] = [[260.0, 0.16], [85.0, 0.13], [24.0, 0.09]];
+/// Metres around the camera in which the wind tears spray off the waves, and
+/// metres per second from which it does.
+const SPINDRIFT: f32 = 190.0;
+const SPINDRIFT_FROM: f32 = 11.0;
+/// Puffs that each crest sheds at a time.
+const SHEET: usize = 5;
 const GRAVITY: f32 = 9.81;
 
 // Colours without light on them. Fire gets its colour from its heat.
@@ -24,43 +40,54 @@ const METAL: Vec3 = Vec3::new(0.35, 0.37, 0.39);
 const CHAFF: Vec3 = Vec3::new(0.9, 0.92, 0.95);
 const FOAM: Vec3 = Vec3::new(0.88, 0.93, 0.96);
 
-/// Must match the constants in effects.wgsl.
-#[derive(Clone, Copy, PartialEq)]
-enum Shape {
-    /// A billow with bumps that catch the light.
+/// Must match the constants in sprites.wgsl.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// A small cloud.
     Puff = 0,
     /// A soft spot or streak of light.
     Glow = 1,
     /// Something solid, longer than it is wide.
     Body = 2,
+    /// A lamp. It is never smaller than a pixel or two.
+    Lamp = 3,
 }
 
 #[derive(Clone, Copy)]
-struct Particle {
-    shape: Shape,
-    position: Vec3,
-    velocity: Vec3,
+pub struct Particle {
+    pub shape: Shape,
+    pub position: Vec3,
+    pub velocity: Vec3,
     /// Metres across, and how many it gains each second at first.
-    size: f32,
-    growth: f32,
+    pub size: f32,
+    /// Its size at the start. Filled in by `add`.
+    pub first_size: f32,
+    pub growth: f32,
     /// Half of how much longer it is than wide, and in which direction.
-    stretch: Vec3,
-    color: Vec3,
-    opacity: f32,
+    pub stretch: Vec3,
+    pub color: Vec3,
+    pub opacity: f32,
+    /// How much more smoke there is in it than it takes to look like that. It stays
+    /// thick for longer while it spreads.
+    pub dense: f32,
+    /// How brightly it lights up what is around it, one metre away. This also
+    /// depends on the heat.
+    pub shine: f32,
     /// 1 burns brightly, 0 is lit by the sun like everything else.
-    heat: f32,
+    pub heat: f32,
     /// Share of the heat that is lost each second.
-    cooling: f32,
+    pub cooling: f32,
     /// How much the air slows it down, each second.
-    drag: f32,
-    /// Metres per second squared, downwards. Hot smoke rises.
-    weight: f32,
-    age: f32,
-    life: f32,
+    pub drag: f32,
+    /// Metres per second squared, downwards. Hot smoke rises, until it has mixed
+    /// with cold air.
+    pub weight: f32,
+    pub age: f32,
+    pub life: f32,
     /// Appears slowly instead of at once.
-    gradual: bool,
-    /// Between 0 and 1. Picks the picture.
-    seed: f32,
+    pub gradual: bool,
+    /// Between 0 and 1. Makes it look different from others.
+    pub seed: f32,
 }
 
 impl Default for Particle {
@@ -70,10 +97,13 @@ impl Default for Particle {
             position: Vec3::ZERO,
             velocity: Vec3::ZERO,
             size: 1.0,
+            first_size: 1.0,
             growth: 0.0,
             stretch: Vec3::ZERO,
             color: SMOKE,
             opacity: 1.0,
+            dense: 4.0,
+            shine: 0.0,
             heat: 0.0,
             cooling: 0.0,
             drag: 0.0,
@@ -83,6 +113,21 @@ impl Default for Particle {
             gradual: false,
             seed: 0.0,
         }
+    }
+}
+
+impl Particle {
+    /// How much light it blocks right through the middle: 1 leaves a third.
+    pub fn thickness(&self) -> f32 {
+        let all = -(1.0 - self.opacity.min(0.97)).ln() * self.dense;
+        let age = self.age / self.life;
+        let shown = if self.gradual {
+            (age * 5.0).min(1.0)
+        } else {
+            1.0
+        };
+        let spread = (self.first_size / self.size).min(1.0).powf(THINNING);
+        all * spread * shown * (1.0 - age * age)
     }
 }
 
@@ -101,6 +146,13 @@ pub struct Effects {
     particles: Vec<Particle>,
     /// Rings on the water.
     pub ripples: Vec<Ripple>,
+    /// Ten metres above the sea, in metres per second.
+    pub wind: Vec2,
+    /// Share of the spray that the graphics settings allow.
+    pub spray: f32,
+    time: f32,
+    /// Seconds that haven't been worked out yet.
+    waiting: f32,
     random: Random,
 }
 
@@ -109,29 +161,58 @@ impl Default for Effects {
         Self {
             particles: Vec::new(),
             ripples: Vec::new(),
+            wind: Vec2::ZERO,
+            spray: 1.0,
+            time: 0.0,
+            waiting: 0.0,
             random: Random::new(77),
         }
     }
 }
 
 impl Effects {
+    pub fn particles(&self) -> &[Particle] {
+        &self.particles
+    }
+
+    /// Smoke doesn't need the short steps of the battle, and there is a lot of it.
     pub fn update(&mut self, dt: f32) {
+        self.waiting += dt;
+        if self.waiting > LONGEST_STEP {
+            self.catch_up();
+        }
+    }
+
+    /// Before it is drawn.
+    pub fn catch_up(&mut self) {
+        let dt = std::mem::take(&mut self.waiting);
+        self.time += dt;
         for ripple in &mut self.ripples {
             ripple.age += dt;
         }
         self.ripples.retain(|ripple| !ripple.is_over());
+        let (wind, time) = (self.wind, self.time);
+        let mixing = MIXING + MIXING_IN_WIND * wind.length();
         self.particles.retain_mut(|p| {
             p.age += dt;
-            p.velocity.y -= p.weight * dt;
+            let mixed = (p.first_size / p.size).min(1.0);
+            let weight = if p.weight < 0.0 {
+                p.weight * mixed.sqrt()
+            } else {
+                p.weight
+            };
+            p.velocity.y -= weight * dt;
             if p.drag > 0.0 {
-                let kept = (-p.drag * dt).exp();
-                // The wind is stronger higher up, and never blows evenly.
-                let higher = (0.5 + p.position.y * 0.012).clamp(0.4, 2.0);
-                let wind = WIND * higher * (0.6 + 0.8 * p.seed);
-                p.velocity = wind + (p.velocity - wind) * kept;
-                // What is slowed down stops spreading too, but never entirely.
+                // Large clouds keep their speed for longer.
+                let kept = (-p.drag * (0.3 + 0.7 * mixed) * dt).exp();
+                let stronger = wind::stronger_at(p.position.y);
+                let around = Vec3::new(wind.x, 0.0, wind.y) * stronger;
+                p.velocity = around + (p.velocity - around) * kept;
+                p.position += eddies(p.position, time, around.length()) * dt;
+                // What is slowed down stops spreading too, until only the eddies
+                // tear at it.
                 p.growth *= 0.12 + 0.88 * kept.powf(0.4);
-                p.growth = p.growth.max(p.size * 0.012);
+                p.growth = p.growth.max(mixing * (0.7 + 0.6 * p.seed));
             }
             p.heat *= (-p.cooling * dt).exp();
             p.position += p.velocity * dt;
@@ -143,7 +224,11 @@ impl Effects {
     fn add(&mut self, particle: Particle) {
         if self.particles.len() < MOST {
             let seed = self.random.next();
-            self.particles.push(Particle { seed, ..particle });
+            self.particles.push(Particle {
+                seed,
+                first_size: particle.size,
+                ..particle
+            });
         }
     }
 
@@ -179,7 +264,7 @@ impl Effects {
             growth: 3.0 * strength,
             opacity: 0.3 + 0.4 * strength,
             drag: 0.8,
-            life: 4.0 + 7.0 * strength,
+            life: 10.0 + 16.0 * strength,
             ..Default::default()
         });
     }
@@ -227,6 +312,7 @@ impl Effects {
                     size: 13.0,
                     opacity: 0.2,
                     heat: 1.0,
+                    shine: 1500.0,
                     ..now
                 });
             }
@@ -249,7 +335,7 @@ impl Effects {
         let forward = way.normalize_or_zero();
         // The exhaust shoots out backwards, but the air soon stops it.
         let velocity = self.scatter() * 2.2 - forward * 9.0;
-        let life = self.range(13.0, 22.0);
+        let life = self.range(38.0, 65.0);
         let middle = self.range(0.35, 0.65);
         self.add(Particle {
             position: from + way * middle,
@@ -294,7 +380,7 @@ impl Effects {
             let fast = self.range(4.0, 17.0);
             let around = self.scatter() * Vec3::new(1.0, 0.25, 1.0);
             let velocity = around.normalize_or(Vec3::X) * fast + back + Vec3::Y * 2.0;
-            let (size, life) = (self.range(2.5, 5.0), self.range(8.0, 17.0));
+            let (size, life) = (self.range(2.5, 5.0), self.range(24.0, 42.0));
             self.add(Particle {
                 position: position + around,
                 velocity,
@@ -320,7 +406,7 @@ impl Effects {
                 heat: 1.3,
                 cooling: 3.5,
                 drag: 1.6,
-                life: 7.0,
+                life: 20.0,
                 opacity: 0.8,
                 ..Default::default()
             });
@@ -328,7 +414,9 @@ impl Effects {
     }
 
     fn flash(&mut self, position: Vec3, size: f32, life: f32) {
-        for (size, heat, opacity) in [(size, 1.0, 0.55), (size * 0.45, 2.5, 1.0)] {
+        let shine = 16.0 * size * size;
+        for (size, heat, opacity, shine) in [(size, 1.0, 0.55, shine), (size * 0.45, 2.5, 1.0, 0.0)]
+        {
             self.add(Particle {
                 shape: Shape::Glow,
                 position,
@@ -337,6 +425,7 @@ impl Effects {
                 heat,
                 cooling: 1.5 / life,
                 opacity,
+                shine,
                 life,
                 ..Default::default()
             });
@@ -352,6 +441,7 @@ impl Effects {
             size: 190.0,
             growth: 3.0,
             color: CHAFF,
+            dense: 1.0,
             opacity: 0.12 + 0.2 * strength,
             life: 26.0,
             gradual: true,
@@ -371,6 +461,7 @@ impl Effects {
                     size: 9.0,
                     growth: 9.0,
                     color: CHAFF,
+                    dense: 1.0,
                     opacity: 0.6,
                     drag: 1.2,
                     weight: 0.4,
@@ -388,6 +479,7 @@ impl Effects {
                     velocity,
                     size: 3.0,
                     heat: 1.8,
+                    shine: 60.0,
                     weight: 3.5,
                     life: 7.0,
                     ..Default::default()
@@ -407,6 +499,7 @@ impl Effects {
                     size: 2.5,
                     growth: 2.5,
                     color: CHAFF,
+                    dense: 1.0,
                     opacity: 0.45,
                     drag: 1.2,
                     weight: 0.4,
@@ -426,6 +519,7 @@ impl Effects {
                     velocity: velocity + Vec3::Y * 4.0,
                     size: 1.8,
                     heat: 1.2,
+                    shine: 60.0,
                     weight: 5.0,
                     life: 4.5,
                     ..Default::default()
@@ -462,6 +556,7 @@ impl Effects {
             size,
             stretch: forward * size,
             heat: 1.6,
+            shine: 25.0 * size * size,
             life: 0.09,
             ..Default::default()
         });
@@ -491,29 +586,34 @@ impl Effects {
         self.flash(position, size * 3.2, 0.28);
         // Everything flies off quickly, but the air stops it within a second.
         // The burning gas rolls upwards while it cools down to black smoke.
-        let billows = (size * 2.0) as usize;
-        for i in 0..billows.clamp(4, 44) {
+        // Some of it shoots far up and leaves a column, the rest stays low.
+        let billows = ((size * 2.2) as usize).clamp(5, 56);
+        for i in 0..billows {
             let out = self.scatter().normalize_or(Vec3::Y) * self.random.next().sqrt();
+            let rise = (i as f32 / billows as f32).powi(2);
             let hot = i % 5 != 4;
             let (heat, cooling) = if hot {
                 (self.range(1.2, 2.4), self.range(1.3, 2.6))
             } else {
                 (0.25, 3.0)
             };
-            let life = self.range(5.0, 13.0) + size * 0.45;
-            let shade = self.range(0.7, 2.6);
-            let fast = self.range(1.8, 3.0);
-            let lift = self.range(1.0, 9.0);
+            let life = self.range(16.0, 38.0) + size * 0.45;
+            let shade = self.range(0.7, 1.6) + (1.0 - rise) * self.range(0.0, 1.8);
+            let fast = self.range(1.6, 3.4) * (1.0 - rise * 0.6);
+            let up = size * (0.3 + rise * self.range(2.6, 5.0));
+            let lift = self.range(1.0, 2.0) + rise * size.sqrt() * self.range(1.2, 2.8);
+            let wide = self.range(0.26, 0.6);
             self.add(Particle {
                 position: position + out * size * 0.25,
-                velocity: out * size * fast + Vec3::Y * size * 0.45,
-                size: size * 0.6,
-                growth: size * 1.5,
+                velocity: out * size * fast + Vec3::Y * up,
+                size: size * wide,
+                growth: size * wide * 1.9,
                 color: SOOT * shade,
                 opacity: 0.85,
                 heat,
                 cooling,
-                drag: 3.2,
+                shine: if i == 0 { 12.0 * size * size } else { 0.0 },
+                drag: 3.2 - rise,
                 weight: -lift, // hot gas rises
                 life,
                 ..Default::default()
@@ -562,6 +662,7 @@ impl Effects {
                 size: size * 0.25,
                 growth: size * 0.6,
                 color: FOAM,
+                dense: 1.4,
                 opacity: 0.6,
                 drag: 2.4,
                 weight: 1.5,
@@ -590,6 +691,7 @@ impl Effects {
                 growth: size * 0.22,
                 stretch: Vec3::Y * size * 0.22,
                 color: FOAM,
+                dense: 1.4,
                 opacity: 0.85,
                 weight: GRAVITY,
                 life: up / GRAVITY * 2.0,
@@ -608,6 +710,7 @@ impl Effects {
                 size: size * 0.5,
                 growth: size * 0.35,
                 color: FOAM,
+                dense: 1.4,
                 opacity: 0.32,
                 drag: 1.3,
                 weight: 0.8,
@@ -627,7 +730,7 @@ impl Effects {
         let strength = speed * (0.12 + 0.88 * slam);
         // Small boats throw up less, but it is just as many drops for them.
         let size = (ship.hull.length * 0.012).clamp(0.25, 2.2);
-        let mut left = dt * 800.0 * strength * speed;
+        let mut left = dt * 800.0 * strength * speed * self.spray;
         let rotation = ship.world_rotation();
         while left > 0.0 && speed > 0.1 {
             if !self.random.chance(left) {
@@ -655,7 +758,8 @@ impl Effects {
                 growth: size * 2.2,
                 stretch: (aside * out + Vec3::Y * up) * 0.06,
                 color: FOAM,
-                opacity: 0.05 + 0.14 * strength.min(1.0),
+                dense: 1.4,
+                opacity: 0.07 + 0.25 * strength.min(1.0),
                 drag: 0.5,
                 weight: GRAVITY * 0.8,
                 life,
@@ -664,10 +768,56 @@ impl Effects {
         }
     }
 
+    /// Spray that a strong wind tears off the crests around the camera, and drives
+    /// along above the sea.
+    pub fn spindrift(&mut self, camera: Vec3, sea: &Sea, dt: f32) {
+        let speed = self.wind.length();
+        let strength = ((speed - SPINDRIFT_FROM) / 12.0).clamp(0.0, 1.0);
+        if strength <= 0.0 || camera.y > 200.0 || camera.y < 0.0 {
+            return;
+        }
+        let along = self.wind / speed;
+        let mut left = dt * 1500.0 * strength * self.spray;
+        while left > 0.0 && self.random.chance(left) {
+            left -= 1.0;
+            let aside = Vec2::new(self.random.spread(), self.random.spread()) * SPINDRIFT;
+            let place = Vec2::new(camera.x, camera.z) + aside - along * 30.0;
+            let height = sea.height(place, 1.0);
+            // Only where the water rises to a crest.
+            if height < sea.wave_height * 0.22 {
+                continue;
+            }
+            // A sheet of it, as wide as the crest.
+            let ahead = along * speed * 0.75;
+            let width = sea.wave_length * 0.05;
+            for _ in 0..SHEET {
+                let place = place + along.perp() * self.random.spread() * width;
+                let (size, life) = (self.range(0.3, 0.8), self.range(0.9, 2.6));
+                let lift = self.range(0.5, 2.6);
+                let gust = self.range(0.7, 1.2);
+                self.add(Particle {
+                    position: Vec3::new(place.x, sea.height(place, 1.0) + 0.1, place.y),
+                    velocity: Vec3::new(ahead.x * gust, lift, ahead.y * gust),
+                    size,
+                    growth: 2.4,
+                    stretch: Vec3::new(along.x, 0.05, along.y) * size * 4.5,
+                    color: FOAM,
+                    dense: 1.8,
+                    opacity: 0.2 + 0.25 * strength,
+                    gradual: true,
+                    drag: 1.4,
+                    weight: 2.2,
+                    life,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
     /// Spray that the rotor of a low helicopter blows away in all directions.
     /// `strength` goes up to 1.
     pub fn downwash(&mut self, position: Vec3, strength: f32, dt: f32) {
-        let mut left = dt * 260.0 * strength;
+        let mut left = dt * 260.0 * strength * self.spray;
         while left > 0.0 && self.random.chance(left) {
             left -= 1.0;
             let angle = self.range(0.0, std::f32::consts::TAU);
@@ -683,6 +833,7 @@ impl Effects {
                 growth: 2.2,
                 stretch: out * speed * 0.05,
                 color: FOAM,
+                dense: 1.4,
                 opacity: 0.22 * strength,
                 drag: 0.9,
                 weight: GRAVITY * 0.1,
@@ -707,6 +858,7 @@ impl Effects {
             size: 2.0,
             growth: 0.25,
             color: FOAM,
+            dense: 1.4,
             opacity: 0.45,
             life: 14.0,
             ..Default::default()
@@ -716,7 +868,7 @@ impl Effects {
     /// Fire and smoke on a burning ship. Call it several times a second.
     pub fn fire(&mut self, position: Vec3, strength: f32) {
         let place = position + self.scatter() * Vec3::new(1.5, 0.3, 1.5) * strength;
-        let life = self.range(18.0, 34.0);
+        let life = self.range(50.0, 90.0);
         let shade = self.range(0.8, 2.2);
         self.add(Particle {
             position: place + Vec3::Y * 3.0 * strength,
@@ -732,7 +884,7 @@ impl Effects {
             life,
             ..Default::default()
         });
-        for _ in 0..3 {
+        for i in 0..3 {
             let place = position + self.scatter() * Vec3::new(2.0, 0.4, 2.0) * strength;
             let (up, heat) = (self.range(3.0, 7.0), self.range(1.0, 1.9));
             self.add(Particle {
@@ -745,6 +897,7 @@ impl Effects {
                 opacity: 0.85,
                 heat,
                 cooling: 1.7,
+                shine: if i == 0 { 22.0 * strength } else { 0.0 },
                 drag: 0.4,
                 weight: -2.0,
                 life: 1.5,
@@ -770,125 +923,57 @@ impl Effects {
     }
 }
 
-/// Must match `Particle` in effects.wgsl.
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Instance {
-    position: [f32; 3],
-    size: f32,
-    color: [f32; 3],
-    opacity: f32,
-    stretch: [f32; 3],
-    heat: f32,
-    shape: f32,
-    seed: f32,
-    /// Share of its life that is over.
-    age: f32,
+/// How the air moves aside here, on top of the wind.
+fn eddies(at: Vec3, time: f32, wind: f32) -> Vec3 {
+    let mut total = Vec3::ZERO;
+    for (i, [size, share]) in EDDIES.into_iter().enumerate() {
+        let p = at * (std::f32::consts::TAU / size) + i as f32 * 2.4;
+        let t = time * (1.2 + wind) * share * 6.0 / size;
+        // Each part depends on the other two directions, so nothing piles up.
+        total += Vec3::new(
+            (p.z + t * 1.3).sin() + (p.y * 1.7 - t).cos(),
+            0.7 * ((p.x - t).sin() + (p.z * 1.3 + t * 0.7).cos()),
+            (p.x * 1.1 + t).cos() + (p.y * 1.9 + t * 1.1).sin(),
+        ) * share;
+    }
+    total * (0.6 + wind * 0.5)
 }
 
-pub struct EffectsRenderer {
-    pipeline: wgpu::RenderPipeline,
-    billows: wgpu::BindGroup,
-    buffer: wgpu::Buffer,
-    count: u32,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl EffectsRenderer {
-    pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target_format: wgpu::TextureFormat,
-        layouts: &Layouts,
-    ) -> Self {
-        let attributes = wgpu::vertex_attr_array![
-            0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x3
-        ];
-        let pipeline = shader::overlay_pipeline(
-            device,
-            "effects",
-            shader_source!("lighting.wgsl", "scene_depth.wgsl", "effects.wgsl"),
-            &[
-                Some(&layouts.frame),
-                Some(&layouts.lighting),
-                Some(&layouts.scene_depth),
-                Some(&layouts.material),
-            ],
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &attributes,
-            })],
-            shader::blended(target_format),
-        );
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("effects"),
-            size: (MOST * size_of::<Instance>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let texture = sprites::billows(device, queue);
-        let billows = shader::bind_group(
-            device,
-            "billows",
-            &layouts.material,
-            &[
-                wgpu::BindingResource::TextureView(&texture.view),
-                wgpu::BindingResource::Sampler(&texture.sampler),
-            ],
-        );
-        Self {
-            pipeline,
-            billows,
-            buffer,
-            count: 0,
+    #[test]
+    fn smoke_drifts_with_the_wind_and_thins_out() {
+        let mut effects = Effects {
+            wind: Vec2::new(8.0, 0.0),
+            ..Default::default()
+        };
+        for i in 0..20 {
+            let from = Vec3::new(0.0, 40.0, i as f32 * 10.0);
+            effects.trail(from, from + Vec3::Z * 10.0);
         }
-    }
-
-    pub fn prepare(&mut self, queue: &wgpu::Queue, effects: &Effects, camera: Vec3) {
-        // The furthest first, so that closer ones cover them.
-        let mut visible: Vec<(f32, &Particle)> = effects
-            .particles
-            .iter()
-            .map(|p| (p.position.distance_squared(camera), p))
-            .collect();
-        visible.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
-        let instances: Vec<Instance> = visible
-            .into_iter()
-            .map(|(_, p)| {
-                let age = p.age / p.life;
-                let redrawn = p.life < 0.1; // in every step
-                let shown = if p.gradual { (age * 5.0).min(1.0) } else { 1.0 };
-                let left = match p.shape {
-                    _ if redrawn => 1.0,
-                    Shape::Body => 1.0,
-                    // Billows also dissolve, see the shader.
-                    Shape::Puff => (1.0 - age).sqrt(),
-                    Shape::Glow => 1.0 - age,
-                };
-                Instance {
-                    position: p.position.to_array(),
-                    size: p.size,
-                    color: p.color.to_array(),
-                    opacity: p.opacity * shown * left,
-                    stretch: p.stretch.to_array(),
-                    heat: p.heat,
-                    shape: p.shape as u32 as f32,
-                    seed: p.seed,
-                    age: if redrawn { 0.0 } else { age },
-                }
-            })
-            .collect();
-        self.count = instances.len() as u32;
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&instances));
-    }
-
-    /// Draw after the water, with the same bind groups.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.count > 0 {
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(3, &self.billows, &[]);
-            pass.set_vertex_buffer(0, self.buffer.slice(..));
-            pass.draw(0..6, 0..self.count);
+        let state = |effects: &Effects| {
+            let puffs = effects.particles();
+            let count = puffs.len() as f32;
+            let place = puffs.iter().map(|p| p.position).sum::<Vec3>() / count;
+            let thickness = puffs.iter().map(Particle::thickness).sum::<f32>() / count;
+            (place, thickness)
+        };
+        for _ in 0..60 {
+            effects.update(1.0 / 30.0);
         }
+        let (early, thick) = state(&effects);
+        assert!(thick > 0.25, "still dense: {thick}");
+        for _ in 0..840 {
+            effects.update(1.0 / 30.0);
+        }
+        let (late, thin) = state(&effects);
+        let drift = (late.x - early.x) / 28.0;
+        assert!((7.0..12.0).contains(&drift), "{drift}");
+        assert!(thin < thick * 0.25, "{thin}");
+        // Not all alike: the trail bends.
+        let aside = effects.particles().iter().map(|p| p.position.x - late.x);
+        assert!(aside.fold(0.0_f32, |most, x| most.max(x.abs())) > 5.0);
     }
 }

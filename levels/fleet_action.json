@@ -146,8 +146,16 @@
       "orders": []
     }
   ],
+  "air_support": [
+    {
+      "side": "ally",
+      "aircraft": "p8_poseidon",
+      "sorties": 1,
+      "from": 200
+    }
+  ],
   "battle": {
-    "briefing": "An enemy strike group of about your size is somewhere to the north-east. Find it and break it before it breaks you. Two groups that listen from different places can work out where a radar is without switching on their own.",
+    "briefing": "An enemy strike group of about your size is somewhere to the north-east. Find it and break it before it breaks you. Two groups that listen from different places can work out where a radar is without switching on their own. A patrol plane is waiting at an airbase in the south: it finds ships from far away, but doesn't survive close to them.",
     "zones": [],
     "goals": [
       {

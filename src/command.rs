@@ -9,6 +9,7 @@ use egui::{Align, Align2, Color32, ComboBox, DragValue, Layout, RichText, Slider
 use glam::{Vec2, Vec4};
 
 use crate::combat::helicopters::{self, Activity, Helicopter, State};
+use crate::combat::planes::{self, Plane};
 use crate::combat::weapons::Role;
 use crate::combat_ui::{contact_color, describe_contact, draw_marks, room_for_messages};
 use crate::data::{Catalog, GroupRole, Level, Side, limits};
@@ -22,7 +23,7 @@ use crate::scene::{ObjectId, Scene};
 use crate::sea_lines::SeaLine;
 use crate::ship::{KNOT, Ship};
 use crate::theme::{self, wide_button};
-use crate::world_ui::{ENEMY_COLOR, ROUTE_COLOR, SELECTED_COLOR, Viewport, group_labels};
+use crate::world_ui::{ENEMY_COLOR, Label, ROUTE_COLOR, SELECTED_COLOR, Viewport, labels};
 
 pub const PANEL_WIDTH: f32 = 292.0;
 /// Seconds for which a message stays on the screen.
@@ -73,6 +74,8 @@ enum Selected {
     Ships(Vec<usize>),
     /// Index into the groups, which are the same in the level and the fleet.
     Group(usize),
+    /// The one from the airbase, once it has been called.
+    Plane,
 }
 
 /// What the place is for that the player is about to click.
@@ -80,6 +83,8 @@ enum Selected {
 enum Choosing {
     Destination,
     Patrol,
+    /// What the plane from the airbase should watch over.
+    Plane,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,6 +122,26 @@ impl Command {
         self.select(Selected::Group(group));
     }
 
+    pub fn select_plane(&mut self) {
+        self.select(Selected::Plane);
+    }
+
+    pub fn is_plane_selected(&self) -> bool {
+        self.selected == Selected::Plane
+    }
+
+    /// Where the selected group or plane is.
+    pub fn center(&self, scene: &Scene) -> Option<Vec2> {
+        match self.selected {
+            Selected::Group(group) => scene.fleet.center(group),
+            Selected::Plane => {
+                let plane = scene.fleet.plane_of(Side::Ally);
+                plane.filter(|plane| plane.is_there()).map(Plane::flat)
+            }
+            _ => None,
+        }
+    }
+
     pub fn selected_group(&self) -> Option<usize> {
         match self.selected {
             Selected::Group(group) => Some(group),
@@ -139,7 +164,7 @@ impl Command {
         let Some(place) = picture.contact(contact).map(|contact| contact.position) else {
             return;
         };
-        if self.selected_group().is_none() {
+        if self.selected_group().is_none() && !self.is_plane_selected() {
             let nearest = (0..scene.fleet.groups.len())
                 .filter(|&group| scene.may_command(group))
                 .filter(|&group| {
@@ -177,11 +202,13 @@ impl Command {
     }
 
     /// Undo one step. Returns false if there was nothing to undo.
-    pub fn cancel(&mut self) -> bool {
+    pub fn cancel(&mut self, scene: &mut Scene) -> bool {
         if self.choosing.is_some() {
             self.choosing = None;
         } else if self.map.is_open {
             self.map.close();
+        } else if scene.stop_watching() {
+            // The camera is back with the ships.
         } else if self.selected != Selected::Nothing || self.contact.is_some() {
             self.deselect();
         } else {
@@ -216,7 +243,7 @@ impl Command {
     pub fn outlined(&self, scene: &Scene) -> Vec<ObjectId> {
         let ships = &scene.fleet.ships;
         let chosen: Vec<usize> = match &self.selected {
-            Selected::Nothing => Vec::new(),
+            Selected::Nothing | Selected::Plane => Vec::new(),
             Selected::Ships(chosen) => (0..ships.len())
                 .filter(|&i| chosen.contains(&ships[i].placement))
                 .collect(),
@@ -250,6 +277,12 @@ impl Command {
             {
                 self.deselect();
             }
+            Selected::Plane => {
+                let plane = scene.fleet.plane_of(Side::Ally);
+                if plane.is_none_or(|plane| !plane.is_called()) {
+                    self.deselect(); // it has flown home
+                }
+            }
             _ => {}
         }
         let picture = scene.battle.picture(Side::Ally);
@@ -257,16 +290,18 @@ impl Command {
 
         self.preview = None;
         let label = if self.map.is_open {
-            None // it covers the world
+            Label::None // it covers the world
         } else {
             let view = Viewport::new(context.content_rect(), &scene.camera);
             let painter = context.layer_painter(egui::LayerId::background());
-            let from = self.selected_group().and_then(|g| scene.fleet.center(g));
+            let from = self.center(scene);
             draw_marks(&painter, &view, scene, self.contact, from);
-            group_labels(context, &view, scene, self.selected_group())
+            labels(context, &view, scene, self)
         };
-        if let Some(group) = label {
-            self.select_group(group);
+        match label {
+            Label::None => {}
+            Label::Group(group) => self.select_group(group),
+            Label::Plane => self.select_plane(),
         }
         let before = level.clone();
         self.show_messages(context);
@@ -275,7 +310,7 @@ impl Command {
         }
         self.panel(context, level, catalog, scene);
         if !self.map.is_open {
-            self.world_input(context, level, scene, label.is_some());
+            self.world_input(context, level, scene, label != Label::None);
         }
         Change::between(&before, level)
     }
@@ -314,9 +349,6 @@ impl Command {
         }
 
         if self.choosing.is_some() {
-            let Some(group) = self.selected_group() else {
-                return;
-            };
             self.cursor = egui::CursorIcon::Crosshair;
             context.set_cursor_icon(self.cursor);
             let Some(place) = scene.surface_on(&view.ray(pointer)) else {
@@ -324,8 +356,8 @@ impl Command {
             };
             let place = Vec2::from(rounded(place));
             let painter = context.layer_painter(egui::LayerId::background());
-            self.preview = scene.fleet.center(group).map(|center| [center, place]);
-            self.describe_place(&painter, scene, group, place, pointer);
+            self.preview = self.center(scene).map(|center| [center, place]);
+            self.describe_place(&painter, scene, place, pointer);
             if clicked {
                 self.choose_place(place, shift, level, scene);
             }
@@ -382,13 +414,20 @@ impl Command {
         &self,
         painter: &egui::Painter,
         scene: &Scene,
-        group: usize,
         place: Vec2,
         pointer: egui::Pos2,
     ) {
-        match self.choosing {
-            Some(Choosing::Patrol) => describe_patrol(painter, scene, group, place, pointer),
-            _ => describe_move(painter, scene, group, place, pointer),
+        if self.choosing == Some(Choosing::Plane) {
+            describe_call(painter, scene, place, pointer);
+        }
+        match self.selected_group() {
+            Some(group) if self.choosing == Some(Choosing::Patrol) => {
+                describe_patrol(painter, scene, group, place, pointer);
+            }
+            Some(group) if self.choosing == Some(Choosing::Destination) => {
+                describe_move(painter, scene, group, place, pointer);
+            }
+            _ => {}
         }
     }
 
@@ -402,13 +441,33 @@ impl Command {
             }
             return;
         }
+        if self.choosing == Some(Choosing::Plane) {
+            self.choosing = None;
+            self.send_plane(place, scene);
+            return;
+        }
         self.send(place, more, level, scene);
         self.choosing = more.then_some(Choosing::Destination);
+    }
+
+    fn send_plane(&mut self, place: Vec2, scene: &mut Scene) {
+        let is_risky = planes::is_risky(place, scene.battle.picture(Side::Ally));
+        let plane = scene.fleet.plane_of_mut(Side::Ally);
+        if let Some(plane) = plane.filter(|plane| plane.can_be_called()) {
+            let time = duration(plane.time_to(place));
+            plane.call(place, is_risky);
+            let name = &plane.airframe.name;
+            self.tell(format!("{name}: on the way, there in {time}"));
+        }
     }
 
     /// Let the selected group go there, after its other orders if there are
     /// `more` places in a row.
     pub fn send(&mut self, place: Vec2, more: bool, level: &mut Level, scene: &mut Scene) {
+        if self.is_plane_selected() {
+            self.send_plane(place, scene);
+            return;
+        }
         let Some(group) = self.selected_group() else {
             return;
         };
@@ -430,9 +489,19 @@ impl Command {
         let members = &scene.fleet.groups[group].members;
         let first = members.first().map(|&ship| &scene.fleet.ships[ship]);
         match first.filter(|ship| ship.is_submerged()) {
-            Some(ship) => scene.camera.dive_to(ship.position, ship.depth),
-            None => scene.camera.visit(center, VISIT_DISTANCE * 2.0),
+            Some(ship) => {
+                let (place, depth) = (ship.position, ship.depth);
+                scene.stop_watching();
+                scene.camera.dive_to(place, depth);
+            }
+            None => scene.visit(center, VISIT_DISTANCE * 2.0),
         }
+    }
+
+    /// The same for the plane. The camera stays with it, until the player lets go.
+    pub fn look_at_plane(&mut self, scene: &mut Scene) {
+        self.map.follow();
+        scene.watch_plane();
     }
 
     /// What to draw on the sea: routes, the edges of zones, and how well the
@@ -509,6 +578,7 @@ impl Command {
             Selected::Ships(ships) if ships.len() == 1 => "Ship",
             Selected::Ships(_) => "Ships",
             Selected::Group(_) => "Naval group",
+            Selected::Plane => "Patrol plane",
         };
         let mut open = true;
         let height = (context.content_rect().height() - 84.0).max(100.0);
@@ -529,6 +599,9 @@ impl Command {
                                     self.look_at(group, scene);
                                 }
                             }
+                            if self.is_plane_selected() {
+                                self.watch_button(ui, scene);
+                            }
                         });
                     });
                     // Only as tall as needed, but never taller than the window.
@@ -541,6 +614,7 @@ impl Command {
                         Selected::Group(group) => {
                             self.group_panel(ui, group, level, catalog, scene)
                         }
+                        Selected::Plane => self.plane_panel(ui, scene),
                     });
                 })
             });
@@ -548,6 +622,24 @@ impl Command {
         if !open {
             self.deselect();
         }
+    }
+
+    fn watch_button(&mut self, ui: &mut Ui, scene: &mut Scene) {
+        if scene.is_watching() {
+            let hint = "Bring the camera back to where it was (Esc)";
+            if ui.button("Leave").on_hover_text(hint).clicked() {
+                scene.stop_watching();
+            }
+            return;
+        }
+        let plane = scene.fleet.plane_of(Side::Ally);
+        let is_there = plane.is_some_and(|plane| plane.is_there());
+        ui.add_enabled_ui(is_there, |ui| {
+            let hint = "The camera flies with it. You can look around.";
+            if ui.button("Look at").on_hover_text(hint).clicked() {
+                self.look_at_plane(scene);
+            }
+        });
     }
 
     fn ship_panel(
@@ -674,10 +766,17 @@ impl Command {
                 theme::section(ui, "Helicopters");
                 self.helicopters(ui, index, level, scene);
             }
+            let plane = scene.fleet.plane_of(Side::Ally);
+            let is_ours = level.groups[index].side == Side::Ally;
+            if let Some(plane) = plane.filter(|plane| is_ours && !plane.is_called()) {
+                theme::section(ui, "Patrol plane");
+                self.reserve(ui, plane);
+            }
             let mut order = None;
             if scene.fleet.has_enemies() {
                 theme::section(ui, "Contacts");
-                order = self.targets(ui, index, scene);
+                let center = scene.fleet.center(index).unwrap_or_default();
+                order = self.targets(ui, center, scene.fleet.groups[index].attack, scene);
             }
             order = order.or(stance(ui, index, scene));
             if let Some(order) = order {
@@ -717,12 +816,16 @@ impl Command {
         }
     }
 
-    /// What the group could attack, or is attacking.
-    fn targets(&mut self, ui: &mut Ui, index: usize, scene: &Scene) -> Option<Order> {
+    /// What a group at `center` could attack, or is attacking.
+    fn targets(
+        &mut self,
+        ui: &mut Ui,
+        center: Vec2,
+        attack: Option<u32>,
+        scene: &Scene,
+    ) -> Option<Order> {
         let mut order = None;
-        let group = &scene.fleet.groups[index];
-        let center = scene.fleet.center(index).unwrap_or_default();
-        let picture = scene.battle.picture(group.side);
+        let picture = scene.battle.picture(Side::Ally);
         let mut contacts: Vec<_> = picture.contacts.iter().collect();
         // Enemies first, then the closest.
         contacts.sort_by(|a, b| {
@@ -770,14 +873,14 @@ impl Command {
             self.all_contacts = false;
         }
         let width = ui.available_width();
-        if let Some(contact) = group.attack {
+        if let Some(contact) = attack {
             ui.colored_label(WARNING, format!("Attacking contact {contact}"));
             if theme::main_button(ui, "Cease fire", theme::DANGER, width).clicked() {
                 order = Some(Order::CeaseFire);
             }
         } else if let Some(contact) = self.contact {
             let text = format!("Attack contact {contact}");
-            let hint = "The ships will suggest how, and wait for your approval";
+            let hint = "They will suggest how, and wait for your approval";
             let attack = theme::main_button(ui, &text, theme::DANGER, width);
             if attack.on_hover_text(hint).clicked() {
                 order = Some(Order::Attack { contact });
@@ -929,7 +1032,11 @@ impl Command {
             let load = load.map(|(munition, count)| format!("{count} {}", munition.name));
             let load = load.collect::<Vec<_>>().join(", ");
             let load = if load.is_empty() { "no weapons" } else { &load };
-            let decoys = helicopter.decoys.iter().filter(|(_, count)| *count > 0);
+            let decoys = helicopter
+                .evasion
+                .decoys
+                .iter()
+                .filter(|(_, count)| *count > 0);
             let decoys = decoys.map(|(decoy, count)| format!(", {count} {}", decoy.name));
             let load = format!("{load}{}", decoys.collect::<String>().to_lowercase());
             let fuel = helicopter.fuel / 60.0;
@@ -937,7 +1044,7 @@ impl Command {
             ui.add(egui::Label::new(RichText::new(status).small()).wrap());
         }
         if let Some(place) = visit {
-            scene.camera.visit(place, VISIT_DISTANCE * 0.5);
+            scene.visit(place, VISIT_DISTANCE * 0.5);
         }
 
         let is_choosing = self.choosing == Some(Choosing::Patrol);
@@ -967,6 +1074,108 @@ impl Command {
         }
         if recall {
             self.give(index, Order::Recall, level, scene);
+        }
+    }
+
+    /// Before the plane from the airbase is called. After that it is a group of
+    /// its own.
+    fn reserve(&mut self, ui: &mut Ui, plane: &Plane) {
+        ui.horizontal(|ui| {
+            ui.label(&plane.airframe.name);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.weak(match plane.sorties {
+                    0 => "no more".into(),
+                    count => format!("{count} left"),
+                });
+            });
+        });
+        let status = match plane.state {
+            planes::State::Serviced(left) if plane.sorties > 0 => {
+                format!("The next one can start in {}", duration(left))
+            }
+            _ if plane.sorties == 0 => "There are no more at the airbase".into(),
+            _ => format!("Waiting at the airbase with {}", plane_load(plane)),
+        };
+        ui.add(egui::Label::new(RichText::new(status).small()).wrap());
+        ui.add_enabled_ui(plane.can_be_called(), |ui| {
+            let hint = "Then click what it should watch over. It comes from an airbase outside the \
+                        map, stays for hours, sees ships almost everywhere with its radar, and \
+                        drops buoys that listen for submarines. It attacks once you approve. It \
+                        stays out of reach of enemy warships by itself.";
+            self.sending(ui, "Call in...", hint, ui.available_width());
+        });
+    }
+
+    /// The button to send the plane somewhere, and what to do next.
+    fn sending(&mut self, ui: &mut Ui, text: &str, hint: &str, width: f32) {
+        let is_choosing = self.choosing == Some(Choosing::Plane);
+        let size = egui::vec2(width, 30.0);
+        let button = egui::Button::selectable(is_choosing, text)
+            .frame_when_inactive(true)
+            .min_size(size);
+        if ui.add_sized(size, button).on_hover_text(hint).clicked() {
+            self.choosing = (!is_choosing).then_some(Choosing::Plane);
+        }
+    }
+
+    /// The orders of the plane from the airbase, once it has been called.
+    fn plane_panel(&mut self, ui: &mut Ui, scene: &mut Scene) {
+        let Some(plane) = scene.fleet.plane_of(Side::Ally) else {
+            return;
+        };
+        ui.heading(&plane.airframe.name);
+        ui.weak(plane_doing(plane));
+        if plane.is_there() {
+            let share = plane.fuel / plane.airframe.endurance;
+            let color = if share > 0.25 { theme::GOOD } else { WARNING };
+            theme::meter(ui, share, color);
+            ui.label(format!("Can stay for {}", duration(plane.fuel)));
+        }
+        let status = format!("Carries {}", plane_load(plane));
+        ui.add(egui::Label::new(RichText::new(status).small()).wrap());
+        if scene.is_watching() {
+            ui.colored_label(
+                SELECTED_COLOR,
+                "Hold the right mouse button to look around.",
+            );
+        }
+
+        theme::section(ui, "Orders");
+        let can_release = plane.can_be_released();
+        let mut release = false;
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 6.0) / 2.0;
+            ui.add_enabled_ui(plane.can_be_called(), |ui| {
+                let hint = "Then click where to look for submarines. It sees ships from far \
+                            away, and stays out of reach of their missiles unless you send it \
+                            closer.";
+                self.sending(ui, "Search...", hint, width);
+            });
+            ui.add_enabled_ui(can_release, |ui| {
+                let home = ui.add_sized([width, 30.0], egui::Button::new("Send home"));
+                release = home.on_hover_text("It won't come back").clicked();
+            });
+        });
+        if self.choosing == Some(Choosing::Plane) {
+            ui.colored_label(SELECTED_COLOR, "Click where to search. Esc cancels.");
+        }
+
+        let (place, attack) = (plane.flat(), plane.attack);
+        let mut order = None;
+        if can_release {
+            theme::section(ui, "Contacts");
+            order = self.targets(ui, place, attack, scene);
+        }
+        let Some(plane) = scene.fleet.plane_of_mut(Side::Ally) else {
+            return;
+        };
+        match order {
+            Some(Order::Attack { contact }) => plane.order_attack(contact),
+            Some(_) => plane.cease_fire(),
+            None => {}
+        }
+        if release {
+            plane.release();
         }
     }
 
@@ -1128,6 +1337,54 @@ fn describe_patrol(
         text += "\nToo far: it could not come back";
     }
     cursor_text(painter, pointer, text);
+}
+
+/// Next to the cursor: how long the plane needs to this place.
+fn describe_call(painter: &egui::Painter, scene: &Scene, place: Vec2, pointer: egui::Pos2) {
+    let Some(plane) = scene.fleet.plane_of(Side::Ally) else {
+        return;
+    };
+    let (way, stay) = (duration(plane.time_to(place)), duration(plane.fuel));
+    let mut text = format!("Search here\nthere in {way}, can stay for {stay}");
+    if planes::is_risky(place, scene.battle.picture(Side::Ally)) {
+        text += "\nEnemy missiles can reach it here. It will go if you send it.";
+    }
+    cursor_text(painter, pointer, text);
+}
+
+/// "3 h 20 min"
+fn duration(seconds: f32) -> String {
+    let minutes = (seconds / 60.0).ceil() as u32;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// What a plane is up to, after it was called.
+pub fn plane_doing(plane: &Plane) -> String {
+    match plane.activity() {
+        planes::Activity::Starting | planes::Activity::OnTheWay => {
+            let left = plane.area.map_or(0.0, |area| plane.time_to(area));
+            format!("On its way, there in {}", duration(left))
+        }
+        planes::Activity::Searching => "Searching".into(),
+        planes::Activity::StandingOff => "Watching from a safe distance".into(),
+        planes::Activity::Attacking => "Attacking".into(),
+        planes::Activity::Locating => "Attacking, looks for the target with buoys".into(),
+        planes::Activity::Evading => "Evading a missile".into(),
+        planes::Activity::Leaving => "On its way home".into(),
+        planes::Activity::Lost => "Shot down".into(),
+        planes::Activity::Ready | planes::Activity::Serviced => "At the airbase".into(),
+    }
+}
+
+/// "5 Mk 54 torpedo, 2 Harpoon, 118 buoys"
+fn plane_load(plane: &Plane) -> String {
+    let load = plane.load.iter().filter(|(_, count)| *count > 0);
+    let load = load.map(|(munition, count)| format!("{count} {}, ", munition.name));
+    let load: String = load.collect();
+    format!("{load}{} buoys", plane.buoys)
 }
 
 fn cursor_text(painter: &egui::Painter, pointer: egui::Pos2, text: String) {

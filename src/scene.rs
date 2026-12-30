@@ -8,13 +8,15 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use crate::camera::Camera;
 use crate::combat::Battle;
 use crate::combat::helicopters::Helicopter;
+use crate::combat::planes::Plane;
 use crate::combat::projectiles::Projectile;
 use crate::combat::scenario::BattleDef;
 use crate::combat::sensors::{self, Contact};
-use crate::data::{Catalog, GroupRole, Level, Side};
+use crate::data::{CameraStart, Catalog, GroupRole, Level, Side};
 use crate::environment::Environment;
 use crate::events::{EventQueue, GameEvent};
 use crate::fleet::Fleet;
+use crate::lamps::Lamps;
 use crate::land::Land;
 use crate::model::Model;
 use crate::navigation::Seabed;
@@ -30,6 +32,13 @@ const FURTHEST: f32 = 60_000.0;
 /// During a battle, the camera stays this close to the player's ships.
 const TETHER: f32 = 1500.0;
 const HIGHEST: f32 = 900.0;
+/// Metres from the plane that the camera watches, and the least above the sea.
+const WATCHING: f32 = 78.0;
+const LOWEST_WATCH: f32 = 4.0;
+/// Degrees to the side of its tail from which the camera looks at first, and how
+/// far down.
+const WATCH_SIDE: f32 = 38.0;
+const WATCH_PITCH: f32 = -9.0;
 /// How close to the camera spray is worth the trouble.
 const SPRAY_RANGE: f32 = 2500.0;
 /// Metres above the sea below which the rotor of a helicopter whips it up.
@@ -60,6 +69,12 @@ impl Object {
     pub fn transform(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(Vec3::splat(self.scale), self.rotation, self.position)
     }
+
+    /// A ball around all of it: center and radius.
+    pub fn ball(&self) -> (Vec3, f32) {
+        let center = self.rotation * (self.model.center * self.scale);
+        (self.position + center, self.model.radius * self.scale)
+    }
 }
 
 /// A line of sight.
@@ -83,13 +98,14 @@ pub struct Contents {
     /// origin is on a ship that points north.
     pub ships: Vec<(Ship, Object)>,
     /// Their homes are indices into the ships.
-    pub helicopters: Vec<(Helicopter, HelicopterLook)>,
+    pub helicopters: Vec<(Helicopter, AircraftLook)>,
+    pub planes: Vec<(Plane, AircraftLook)>,
     /// Any missile, as if it were one metre long and flew north.
     pub missile: Option<Object>,
 }
 
-/// What a helicopter is made of. The body is placed like the object of a ship.
-pub struct HelicopterLook {
+/// What an aircraft is made of. The body is placed like the object of a ship.
+pub struct AircraftLook {
     pub body: Object,
     pub rotors: Vec<RotorLook>,
 }
@@ -108,6 +124,25 @@ struct Hull {
     object: ObjectId,
     model_rotation: Quat,
     model_position: Vec3,
+    lamps: Lamps,
+}
+
+/// An aircraft, with the objects that show it: the body and then the rotors, but
+/// only while the player can see them.
+struct Craft {
+    look: AircraftLook,
+    objects: Vec<ObjectId>,
+    lamps: Lamps,
+}
+
+impl Craft {
+    fn new(look: AircraftLook) -> Self {
+        Self {
+            lamps: Lamps::of_aircraft(&look.body),
+            objects: Vec::new(),
+            look,
+        }
+    }
 }
 
 /// The sea is at height 0. One unit is one metre.
@@ -127,9 +162,12 @@ pub struct Scene {
     pub seabed: Seabed,
     /// In the same order as the fleet's ships.
     hulls: Vec<Hull>,
-    /// In the same order as the fleet's helicopters. The objects are the body and
-    /// then the rotors, while the player can see them.
-    helicopters: Vec<(HelicopterLook, Vec<ObjectId>)>,
+    /// In the same order as the fleet's.
+    helicopters: Vec<Craft>,
+    planes: Vec<Craft>,
+    /// While the camera is locked onto the plane of the player's side: where it
+    /// was before.
+    watching: Option<CameraStart>,
     missile: Option<Object>,
     /// By the number of the missile.
     missiles: BTreeMap<u32, ObjectId>,
@@ -153,6 +191,8 @@ impl Scene {
             seabed: Seabed::default(),
             hulls: Vec::new(),
             helicopters: Vec::new(),
+            planes: Vec::new(),
+            watching: None,
             missile: None,
             missiles: BTreeMap::new(),
             objects: BTreeMap::new(),
@@ -173,11 +213,13 @@ impl Scene {
         let mut ships = Vec::new();
         for (ship, object) in contents.ships {
             let (model_rotation, model_position) = (object.rotation, object.position);
+            let lamps = Lamps::of_ship(&object, ship.hull.beam);
             let object = self.insert(object);
             self.hulls.push(Hull {
                 object,
                 model_rotation,
                 model_position,
+                lamps,
             });
             ships.push(ship);
         }
@@ -187,7 +229,13 @@ impl Scene {
         self.helicopters.clear();
         for (helicopter, look) in contents.helicopters {
             self.fleet.helicopters.push(helicopter);
-            self.helicopters.push((look, Vec::new()));
+            self.helicopters.push(Craft::new(look));
+        }
+        self.planes.clear();
+        self.watching = None;
+        for (plane, look) in contents.planes {
+            self.fleet.planes.push(plane);
+            self.planes.push(Craft::new(look));
         }
         self.battle = Battle::default();
         self.place_ships();
@@ -269,9 +317,55 @@ impl Scene {
             })
     }
 
-    /// Keep the camera near the player's ships. It stays where it is until the
+    /// Lock the camera onto the plane of the player's side. The player can look
+    /// around, but not move. Ends when the plane is gone.
+    pub fn watch_plane(&mut self) {
+        let plane = self.fleet.plane_of(Side::Ally);
+        let Some(plane) = plane.filter(|plane| plane.is_there() && self.watching.is_none()) else {
+            return;
+        };
+        let way = plane.velocity;
+        self.watching = Some(self.camera.placement());
+        self.camera.place(&CameraStart {
+            heading: way.x.atan2(-way.z).to_degrees() + WATCH_SIDE,
+            pitch: WATCH_PITCH,
+            ..self.camera.placement()
+        });
+        self.hold_camera();
+    }
+
+    pub fn is_watching(&self) -> bool {
+        self.watching.is_some()
+    }
+
+    /// Let go of the plane, and put the camera back where it was. Returns false if
+    /// it wasn't locked.
+    pub fn stop_watching(&mut self) -> bool {
+        let Some(before) = self.watching.take() else {
+            return false;
+        };
+        self.camera.place(&before);
+        true
+    }
+
+    /// Look at a place on the sea.
+    pub fn visit(&mut self, place: Vec2, distance: f32) {
+        self.watching = None;
+        self.camera.visit(place, distance);
+    }
+
+    /// Keep the camera with the plane that it watches, or near the player's ships. It stays where it is until the
     /// closest one is too far away, and is then pulled along.
     fn hold_camera(&mut self) {
+        if self.is_watching() {
+            let plane = self.fleet.plane_of(Side::Ally);
+            if let Some(plane) = plane.filter(|plane| plane.is_there()) {
+                self.camera.orbit(plane.position, WATCHING);
+                self.camera.position.y = self.camera.position.y.max(LOWEST_WATCH);
+                return;
+            }
+            self.stop_watching();
+        }
         if !self.has_fog() {
             return;
         }
@@ -337,6 +431,30 @@ impl Scene {
         self.hulls[ship].object
     }
 
+    pub fn ship_lamps(&self, ship: usize) -> &Lamps {
+        &self.hulls[ship].lamps
+    }
+
+    /// The aircraft that the player can see: their lamps, where they are and
+    /// whose they are.
+    pub fn flying(&self) -> impl Iterator<Item = (&Lamps, (Vec3, Quat), Option<Side>)> {
+        let helicopters = self.fleet.helicopters.iter().zip(&self.helicopters);
+        let helicopters = helicopters
+            .filter(|(helicopter, craft)| helicopter.is_airborne() && !craft.objects.is_empty())
+            .map(|(helicopter, craft)| {
+                let place = (helicopter.position, helicopter.rotation());
+                (&craft.lamps, place, self.fleet.side_of(helicopter.home))
+            });
+        let planes = self.fleet.planes.iter().zip(&self.planes);
+        let planes = planes
+            .filter(|(_, craft)| !craft.objects.is_empty())
+            .map(|(plane, craft)| {
+                let place = (plane.position, plane.rotation());
+                (&craft.lamps, place, Some(plane.side))
+            });
+        helicopters.chain(planes)
+    }
+
     /// The first ship that a ray hits, as an index into the fleet.
     pub fn ship_on(&self, ray: &Ray) -> Option<usize> {
         let ships = self.fleet.ships.iter().enumerate();
@@ -383,7 +501,9 @@ impl Scene {
     }
 
     pub fn update(&mut self, elapsed: Duration) {
-        self.camera.update(elapsed);
+        if !self.is_watching() {
+            self.camera.update(elapsed);
+        }
         if !self.paused {
             self.advance(elapsed);
         }
@@ -398,14 +518,18 @@ impl Scene {
         for _ in 0..steps as usize {
             let step = elapsed / steps;
             self.environment.update(step);
+            self.battle.effects.wind = self.environment.wind_now;
             let sea = Sea::now(&self.environment, &self.battle.effects.ripples);
             for (group, order) in self.fleet.update(step, &mut self.seabed, &sea) {
                 self.events.push(GameEvent::OrderFinished { group, order });
             }
             if self.time_scale <= 5.0 {
+                let sea = Sea::now(&self.environment, &[]);
+                let camera = self.camera.position;
+                self.battle.effects.spindrift(camera, &sea, step);
                 self.spray(step);
             }
-            let visibility = self.environment.haze_distance;
+            let visibility = self.environment.visibility();
             let events = self
                 .battle
                 .update(step, &mut self.fleet, &self.seabed, visibility);
@@ -426,6 +550,7 @@ impl Scene {
                 break;
             }
         }
+        self.battle.effects.catch_up();
         self.place_ships();
     }
 
@@ -481,53 +606,78 @@ impl Scene {
             || flying.is_some_and(|flying| flying.is_noticed_by(Side::Ally))
     }
 
-    /// Show the helicopters, on deck or in the air.
+    /// Show the helicopters, on deck or in the air, and the planes.
     fn place_aircraft(&mut self) {
-        for index in 0..self.helicopters.len() {
-            let helicopter = &self.fleet.helicopters[index];
-            let flying = self.battle.projectiles.flying.iter();
-            let flying = flying
-                .filter(|flying| Some(flying.id) == helicopter.flight())
-                .last();
+        let flying = |flight: Option<u32>| {
+            let mut flying = self.battle.projectiles.flying.iter();
+            flight.and_then(|flight| flying.find(|flying| flying.id == flight))
+        };
+        let helicopters = self.fleet.helicopters.iter().map(|helicopter| {
+            let side = self.fleet.side_of(helicopter.home);
             // On deck it is as visible as its ship.
             let is_visible = !helicopter.is_lost()
                 && (!helicopter.is_airborne()
-                    || self.is_noticed(flying, self.fleet.side_of(helicopter.home)));
-            if !is_visible {
-                for object in std::mem::take(&mut self.helicopters[index].1) {
-                    self.despawn(object);
-                }
-                continue;
-            }
-            let (look, objects) = &self.helicopters[index];
-            let body = Object {
-                model: look.body.model.clone(),
-                position: helicopter.position + helicopter.rotation() * look.body.position,
-                rotation: helicopter.rotation() * look.body.rotation,
-                scale: look.body.scale,
+                    || self.is_noticed(flying(helicopter.flight()), side));
+            is_visible.then(|| (helicopter.position, helicopter.rotation(), helicopter.rotor))
+        });
+        let helicopters: Vec<_> = helicopters.collect();
+        let planes = self.fleet.planes.iter().map(|plane| {
+            // Whoever could hit it sees how it falls, and it is one of them.
+            let is_visible = match plane.is_airborne() {
+                true => self.is_noticed(flying(plane.flight()), Some(plane.side)),
+                false => plane.is_there(),
             };
-            let rotors = look.rotors.iter().map(|rotor| {
-                let turn = (helicopter.rotor * rotor.turns).fract() * TAU;
-                let turn = Quat::from_axis_angle(rotor.axis, turn);
-                // Everything turns around the center, which stays where it is.
-                let shift = (rotor.center - turn * rotor.center) * body.scale;
-                Object {
-                    model: rotor.model.clone(),
-                    position: body.position + body.rotation * shift,
-                    rotation: body.rotation * turn,
-                    scale: body.scale,
-                }
-            });
-            let mut parts: Vec<Object> = rotors.collect();
-            parts.insert(0, body);
-            if objects.is_empty() {
-                let objects = parts.into_iter().map(|part| self.spawn(part));
-                self.helicopters[index].1 = objects.collect();
-                continue;
+            is_visible.then(|| (plane.position, plane.rotation(), 0.0))
+        });
+        let planes: Vec<_> = planes.collect();
+
+        let mut shown = std::mem::take(&mut self.helicopters);
+        for (craft, place) in shown.iter_mut().zip(helicopters) {
+            self.place_parts(craft, place);
+        }
+        self.helicopters = shown;
+        let mut shown = std::mem::take(&mut self.planes);
+        for (craft, place) in shown.iter_mut().zip(planes) {
+            self.place_parts(craft, place);
+        }
+        self.planes = shown;
+    }
+
+    /// Show an aircraft at this position, with this rotation and turn of its
+    /// rotors, or hide it.
+    fn place_parts(&mut self, craft: &mut Craft, place: Option<(Vec3, Quat, f32)>) {
+        let Craft { look, objects, .. } = craft;
+        let Some((position, rotation, rotor)) = place else {
+            for object in objects.drain(..) {
+                self.despawn(object);
             }
-            for (object, part) in objects.clone().into_iter().zip(parts) {
-                self.objects.insert(object, part);
+            return;
+        };
+        let body = Object {
+            model: look.body.model.clone(),
+            position: position + rotation * look.body.position,
+            rotation: rotation * look.body.rotation,
+            scale: look.body.scale,
+        };
+        let rotors = look.rotors.iter().map(|part| {
+            let turn = Quat::from_axis_angle(part.axis, (rotor * part.turns).fract() * TAU);
+            // Everything turns around the center, which stays where it is.
+            let shift = (part.center - turn * part.center) * body.scale;
+            Object {
+                model: part.model.clone(),
+                position: body.position + body.rotation * shift,
+                rotation: body.rotation * turn,
+                scale: body.scale,
             }
+        });
+        let mut parts: Vec<Object> = rotors.collect();
+        parts.insert(0, body);
+        if objects.is_empty() {
+            objects.extend(parts.into_iter().map(|part| self.spawn(part)));
+            return;
+        }
+        for (object, part) in objects.iter().zip(parts) {
+            self.objects.insert(*object, part);
         }
     }
 
@@ -589,6 +739,7 @@ mod tests {
 
     fn ship(scene: &Scene) -> (Ship, Object) {
         let hull = crate::ship::Hull {
+            model: String::new(),
             length: 100.0,
             beam: 15.0,
             draught: 5.0,
@@ -671,6 +822,47 @@ mod tests {
         let pulled = sail_to(-2000.0);
         assert!((pulled.x - (TETHER - 2000.0)).abs() < 1.0, "{pulled}");
         assert_eq!(sail_to(-1900.0), pulled);
+    }
+
+    #[test]
+    fn the_camera_flies_with_the_plane_and_comes_back() {
+        let catalog = Catalog::load().0;
+        let airframe = catalog.arsenal.arm(&catalog.aircraft["p8_poseidon"], None);
+        let plane = Plane::new(Rc::new(airframe.unwrap()), Side::Ally, 1, 270.0);
+        let look = AircraftLook {
+            body: object(),
+            rotors: Vec::new(),
+        };
+        let mut scene = Scene::new();
+        let contents = Contents {
+            ships: vec![ship(&scene)],
+            planes: vec![(plane, look)],
+            ..Contents::default()
+        };
+        scene.load(Environment::new(&Level::default(), 0.0), contents);
+        let before = scene.camera.placement();
+        scene.watch_plane();
+        assert!(!scene.is_watching(), "it is still at the airbase");
+
+        scene.fleet.planes[0].call(Vec2::ZERO, false);
+        let fly = |scene: &mut Scene, seconds: u32| {
+            for _ in 0..seconds * 10 {
+                scene.update(Duration::from_millis(100));
+            }
+        };
+        fly(&mut scene, 100);
+        scene.watch_plane();
+        assert!(scene.is_watching());
+        scene.camera.key(winit::keyboard::KeyCode::KeyW, true);
+        for _ in 0..3 {
+            scene.camera.look(200.0, 30.0);
+            fly(&mut scene, 1);
+            let distance = scene.camera.position - scene.fleet.planes[0].position;
+            assert!((distance.length() - WATCHING).abs() < 1.0, "{distance}");
+        }
+        scene.camera.release_keys();
+        assert!(scene.stop_watching() && !scene.stop_watching());
+        assert_eq!(scene.camera.placement().position, before.position);
     }
 
     #[test]

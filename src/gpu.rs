@@ -1,18 +1,17 @@
-//! Device, queue, surface and depth buffer: the raw wgpu objects behind the renderer.
+//! Device, queue and surface: the raw wgpu objects behind the renderer.
 
 use std::sync::Arc;
 
 use anyhow::Context;
 use winit::window::Window;
 
-use crate::texture::Texture;
-
 pub struct Gpu {
     pub surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub config: wgpu::SurfaceConfiguration,
-    pub depth: Texture,
+    /// Shares its memory with the processor, so it is slower.
+    pub is_integrated: bool,
 }
 
 impl Gpu {
@@ -45,14 +44,15 @@ impl Gpu {
         }
         surface.configure(&device, &config);
 
-        let depth = Texture::depth(&device, config.width, config.height);
+        let kind = adapter.get_info().device_type;
+        let is_integrated = kind != wgpu::DeviceType::DiscreteGpu;
 
         Ok(Self {
             surface,
             device,
             queue,
             config,
-            depth,
+            is_integrated,
         })
     }
 
@@ -63,8 +63,6 @@ impl Gpu {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        // The depth buffer must always match the surface size.
-        self.depth = Texture::depth(&self.device, width, height);
     }
 
     pub fn set_vsync(&mut self, on: bool) {

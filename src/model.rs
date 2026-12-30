@@ -69,8 +69,10 @@ pub struct Model {
     /// Empty if all of it is cheap enough to draw.
     medium: Vec<Mesh>,
     /// A sphere around all of it.
-    center: Vec3,
-    radius: f32,
+    pub center: Vec3,
+    pub radius: f32,
+    /// Roughly where its surface is: the corners of the coarse version.
+    pub outline: Vec<Vec3>,
     materials: Vec<wgpu::BindGroup>,
 }
 
@@ -149,8 +151,15 @@ impl Model {
         let meshes: Vec<Mesh> = data.iter().filter_map(upload).collect();
         ensure!(!meshes.is_empty(), "there are no triangles");
 
-        let corners = data.iter().flat_map(|mesh| &mesh.vertices);
-        let corners = corners.map(|vertex| Vec3::from(vertex.position));
+        // What was cut off leaves unused vertices behind.
+        let used = |mesh: &MeshData| -> Vec<Vec3> {
+            let mut indices = mesh.indices.clone();
+            indices.sort_unstable();
+            indices.dedup();
+            let vertices = indices.iter().map(|&i| &mesh.vertices[i as usize]);
+            vertices.map(|v| Vec3::from(v.position)).collect()
+        };
+        let corners = data.iter().flat_map(used);
         let (low, high) = corners.fold((Vec3::MAX, Vec3::MIN), |(low, high), corner| {
             (low.min(corner), high.max(corner))
         });
@@ -159,6 +168,10 @@ impl Model {
             let meshes = data.iter().map(|mesh| mesh.simplified(longest / cells));
             meshes.filter_map(|mesh| upload(&mesh)).collect()
         };
+        let rough = data
+            .iter()
+            .map(|mesh| mesh.simplified(longest / COARSE_CELLS));
+        let outline = rough.flat_map(|mesh| used(&mesh));
         let triangles: usize = data.iter().map(|m| m.indices.len() / 3).sum();
         let is_heavy = triangles > MEDIUM_TRIANGLES;
         Ok(Self {
@@ -169,6 +182,7 @@ impl Model {
             meshes,
             center: (low + high) * 0.5,
             radius: (high - low).length() * 0.5,
+            outline: outline.collect(),
             materials,
         })
     }
@@ -182,6 +196,7 @@ impl Model {
             medium: Vec::new(),
             center: Vec3::ZERO,
             radius: 1.0,
+            outline: Vec::new(),
             materials: Vec::new(),
         }
     }
@@ -219,17 +234,29 @@ impl Model {
         }
     }
 
+    fn meshes(&self, detail: Detail) -> &[Mesh] {
+        match detail {
+            Detail::Hidden => &[],
+            Detail::Coarse => &self.coarse,
+            Detail::Medium if !self.medium.is_empty() => &self.medium,
+            Detail::Medium | Detail::Fine => &self.meshes,
+        }
+    }
+
     /// Expects the pipeline, frame (group 0), lighting (group 1)
     /// and object (group 3) to be set already.
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, detail: Detail) {
-        let meshes = match detail {
-            Detail::Hidden => return,
-            Detail::Coarse => &self.coarse,
-            Detail::Medium => &self.medium,
-            Detail::Fine => &self.meshes,
-        };
-        for mesh in meshes {
+        for mesh in self.meshes(detail) {
             pass.set_bind_group(2, &self.materials[mesh.material], &[]);
+            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
+    }
+
+    /// The same without materials.
+    pub fn draw_shape(&self, pass: &mut wgpu::RenderPass<'_>, detail: Detail) {
+        for mesh in self.meshes(detail) {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);

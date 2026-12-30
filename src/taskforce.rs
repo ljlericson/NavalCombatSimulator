@@ -10,7 +10,8 @@ use glam::Vec2;
 use crate::combat::random::Random;
 use crate::combat::scenario::{Intel, TaskForceDef};
 use crate::data::{
-    Catalog, GroupDef, GroupRole, HelicopterDef, Level, ShipClass, ShipPlacement, Side, limits,
+    AirSupportDef, Catalog, GroupDef, GroupRole, HelicopterDef, Level, ShipClass, ShipPlacement,
+    Side, limits,
 };
 use crate::navigation::Seabed;
 use crate::orders::{Depth, RadarMode};
@@ -32,6 +33,11 @@ const SUBMARINE_SHARE: u32 = 35;
 /// What the group of submarines is called that a side gets if the level has none.
 const OWN_SUBMARINES: &str = "Submarines";
 const ENEMY_SUBMARINES: &str = "Enemy submarines";
+
+/// Points that a random enemy needs before it may get a patrol plane, and the
+/// chance that it does.
+const ENOUGH_FOR_PLANES: u32 = 30;
+const PLANE_CHANCE: f32 = 0.35;
 
 /// A warship that the player wants.
 #[derive(Clone, Debug, PartialEq)]
@@ -172,14 +178,68 @@ pub fn cost(picks: &Picks, catalog: &Catalog) -> u32 {
         .sum()
 }
 
-/// Points that the warships of a side in the level are worth.
+/// What all the flights of a plane cost.
+pub fn support_cost(support: &AirSupportDef, catalog: &Catalog) -> u32 {
+    let aircraft = catalog.aircraft.get(&support.aircraft);
+    aircraft.map_or(0, |aircraft| aircraft.cost) * support.sorties
+}
+
+/// The planes that can be called from an airbase.
+pub fn support_on_offer(catalog: &Catalog) -> impl Iterator<Item = &String> {
+    let aircraft = catalog.aircraft.iter();
+    aircraft.filter(|(_, a)| a.airbase).map(|(id, _)| id)
+}
+
+/// Compass direction of an airbase for a side: behind its ships, seen from the
+/// others.
+pub fn airbase_direction(level: &Level, side: Side) -> f32 {
+    let middle = |side: Side| {
+        let ships = (0..level.ships.len()).filter(|&ship| level.side_of(ship) == Some(side));
+        let places: Vec<Vec2> = ships.map(|s| level.ships[s].position.into()).collect();
+        places.iter().sum::<Vec2>() / places.len().max(1) as f32
+    };
+    let way = middle(side) - middle(side.other());
+    way.x.atan2(-way.y).to_degrees().rem_euclid(360.0).round()
+}
+
+/// The planes that the enemy can call: as in the level, or drawn at random like
+/// its ships. They count towards its points.
+pub fn draw_support(
+    level: &Level,
+    catalog: &Catalog,
+    rules: Option<&TaskForceDef>,
+    seed: u32,
+) -> Option<AirSupportDef> {
+    let budget = rules.map_or(0, |rules| rules.enemy_points);
+    if budget == 0 || !has_enemy_navy(level) {
+        let mut placed = level.air_support.iter();
+        return placed.find(|support| support.side == Side::Enemy).cloned();
+    }
+    let mut random = Random::new(seed ^ 0x0a18);
+    let offer: Vec<_> = support_on_offer(catalog).collect();
+    if budget < ENOUGH_FOR_PLANES || offer.is_empty() || !random.chance(PLANE_CHANCE) {
+        return None;
+    }
+    Some(AirSupportDef {
+        side: Side::Enemy,
+        aircraft: offer[choose(&mut random, offer.len())].clone(),
+        loadout: None,
+        sorties: 1,
+        from: airbase_direction(level, Side::Enemy),
+    })
+}
+
+/// Points that the warships of a side in the level are worth, with its planes.
 pub fn worth(level: &Level, catalog: &Catalog, side: Side) -> u32 {
-    (0..level.ships.len())
+    let planes = level.air_support.iter().filter(|s| s.side == side);
+    let planes: u32 = planes.map(|s| support_cost(s, catalog)).sum();
+    let ships: u32 = (0..level.ships.len())
         .filter(|&ship| level.side_of(ship) == Some(side))
         .filter(|&ship| is_combatant(&level.ships[ship], catalog))
         .map(|ship| &level.ships[ship])
         .map(|ship| cost_with(&ship.ship, ship.helicopter.as_ref(), catalog))
-        .sum()
+        .sum();
+    ships + planes
 }
 
 /// Is this one of the fishing vessels, armed or not?
@@ -235,6 +295,8 @@ pub fn draw_enemy(
     if budget == 0 || !has_enemy_navy(level) {
         return placed;
     }
+    let support = draw_support(level, catalog, rules, seed);
+    let budget = budget - support.map_or(0, |s| support_cost(&s, catalog)).min(budget);
     let mut random = Random::new(seed);
 
     // Everything moves together, so that escorts stay with their convoy.
@@ -319,7 +381,7 @@ pub fn draw_enemy(
         let affordable: Vec<_> = catalog
             .aircraft
             .iter()
-            .filter(|(_, aircraft)| has_deck && aircraft.cost <= left)
+            .filter(|(_, aircraft)| has_deck && !aircraft.airbase && aircraft.cost <= left)
             .collect();
         if affordable.is_empty() {
             continue;
@@ -341,15 +403,18 @@ pub fn draw_enemy(
 }
 
 /// The level to play: the picked ships instead of the allied warships that were
-/// placed, against this enemy.
+/// placed, against this enemy. `support` is for both sides.
 pub fn deploy(
     level: &Level,
     catalog: &Catalog,
     seabed: &Seabed,
     picks: &Picks,
     enemy: &[ShipPlacement],
+    support: &[AirSupportDef],
 ) -> Level {
     let mut ready = level.clone();
+    let planes = support.iter().filter(|support| support.sorties > 0);
+    ready.air_support = planes.cloned().collect();
     ready.ships = (0..level.ships.len())
         .filter(|&ship| level.side_of(ship) != Some(Side::Enemy))
         .filter(|&ship| {
@@ -619,7 +684,10 @@ mod tests {
         let (level, catalog) = fleet_action();
         let seabed = Seabed::default();
         let mut picks = as_placed(&level, &catalog);
-        assert_eq!(cost(&picks, &catalog), worth(&level, &catalog, Side::Ally));
+        let planes = level.air_support.iter().find(|s| s.side == Side::Ally);
+        let planes = planes.map_or(0, |support| support_cost(support, &catalog));
+        let all = cost(&picks, &catalog) + planes;
+        assert_eq!(all, worth(&level, &catalog, Side::Ally));
         // The first two groups are the player's.
         picks[0][0].loadout = Some("Strike".into());
         for _ in 0..7 {
@@ -628,7 +696,7 @@ mod tests {
         }
         picks[1].clear();
         let enemy = draw_enemy(&level, &catalog, &seabed, None, 1);
-        let ready = deploy(&level, &catalog, &seabed, &picks, &enemy);
+        let ready = deploy(&level, &catalog, &seabed, &picks, &enemy, &[]);
         ready.check_limits().unwrap();
         assert_eq!(count(&ready.ships, "Alpha"), 9);
         assert_eq!(count(&ready.ships, "Bravo"), 0);
@@ -657,6 +725,8 @@ mod tests {
         for seed in 1..20 {
             let enemy = draw(seed);
             let price: u32 = enemy.iter().map(|s| cost_of(&s.ship, &catalog)).sum();
+            let planes = draw_support(&level, &catalog, Some(&rules), seed);
+            let price = price + planes.map_or(0, |planes| support_cost(&planes, &catalog));
             assert!((56..=65).contains(&price), "{price}");
             assert!(count(&enemy, "Red one") > 0 && count(&enemy, "Red two") > 0);
             assert_eq!(count(&enemy, ENEMY_SUBMARINES), 0);

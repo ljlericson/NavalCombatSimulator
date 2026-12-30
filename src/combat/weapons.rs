@@ -7,7 +7,7 @@ use anyhow::{Context, ensure};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::data::{AircraftDef, SensorDef, ShipDef, read_json};
+use crate::data::{AircraftDef, BuoyDef, SensorDef, ShipDef, read_json};
 use crate::ship::KNOT;
 
 const WEAPONS_FILE: &str = "assets/weapons.json";
@@ -100,11 +100,18 @@ pub struct Munition {
     pub spread: f32,
 }
 
+/// The id of what stands for a plane, see `Munition::aircraft`.
+pub const PLANE: &str = "plane";
+
 impl Munition {
-    /// Those who shoot at a helicopter treat it like a missile.
-    fn aircraft(name: &str, speed: f32) -> Self {
+    /// Those who shoot at an aircraft treat it like a missile.
+    fn aircraft(name: &str, speed: f32, is_plane: bool) -> Self {
         Self {
-            id: String::new(),
+            id: if is_plane {
+                PLANE.into()
+            } else {
+                String::new()
+            },
             name: name.into(),
             role: Role::Aircraft,
             range: f32::MAX,
@@ -125,7 +132,7 @@ impl Munition {
     }
 }
 
-/// What a type of helicopter can do, and what it takes along.
+/// What a type of helicopter or plane can do, and what it takes along.
 #[derive(Clone, Debug)]
 pub struct Airframe {
     pub name: String,
@@ -136,6 +143,7 @@ pub struct Airframe {
     pub turnaround: f32,
     pub radar: Option<SensorDef>,
     pub sonar: Option<SensorDef>,
+    pub buoys: Option<BuoyDef>,
     pub load: Vec<(Rc<Munition>, u32)>,
     pub decoys: Vec<(Rc<Munition>, u32)>,
     pub reloads: u32,
@@ -432,7 +440,7 @@ impl Arsenal {
             );
             Ok((munition.clone(), count))
         });
-        let speed = aircraft.max_speed.clamp(20.0, 400.0) * KNOT;
+        let speed = aircraft.max_speed.clamp(20.0, 600.0) * KNOT;
         Ok(Airframe {
             name: aircraft.short_name.clone(),
             speed,
@@ -440,10 +448,15 @@ impl Arsenal {
             turnaround: aircraft.turnaround.clamp(0.0, 1000.0) * 60.0,
             radar: aircraft.radar.clone(),
             sonar: aircraft.sonar.clone(),
+            buoys: aircraft.buoys.clone(),
             load: load.collect::<anyhow::Result<_>>()?,
             decoys: decoys.collect::<anyhow::Result<_>>()?,
             reloads: aircraft.reloads,
-            target: Rc::new(Munition::aircraft(&aircraft.short_name, speed)),
+            target: Rc::new(Munition::aircraft(
+                &aircraft.short_name,
+                speed,
+                aircraft.airbase,
+            )),
         })
     }
 
@@ -538,6 +551,14 @@ impl Equipment {
             }
         }
         found.map(|munition| (munition, wanted - left))
+    }
+
+    /// How far it could shoot at aircraft with everything on board, in metres.
+    pub fn air_reach(&self) -> f32 {
+        let load = self.mounts.iter().flat_map(|mount| &mount.load);
+        load.filter(|(munition, _)| munition.role == Role::Interceptor)
+            .map(|(munition, _)| munition.range)
+            .fold(0.0, f32::max)
     }
 
     /// Everything that is still on board and can be fired.

@@ -225,18 +225,22 @@ impl Shot {
             Self::Chase => (285.0, 11.0, 0.35, 40.0, 3.2),
             Self::CloseCall => (250.0, 20.0, 0.5, 30.0, 3.4),
             Self::Convoy => (35.0, 28.0, 0.4, 45.0, 2.6),
-            Self::Storm => (55.0, 30.0, 0.8, 12.0, 6.0),
-            Self::Ambush => (285.0, 17.0, 0.4, 40.0, 1.6),
+            Self::Storm => (55.0, 26.0, 0.92, 13.0, 6.0),
+            Self::Ambush => (285.0, -22.0, 0.3, 40.0, 1.6),
             Self::Surfacing => (300.0, 13.0, 0.45, 35.0, 2.4),
             Self::Guns => (70.0, 24.0, 0.45, 35.0, 3.6),
-            Self::Hit => (235.0, 12.0, 0.5, 30.0, 3.0),
+            Self::Hit => (235.0, 4.0, 0.5, 30.0, 3.0),
         };
+        let is_storm = matches!(self, Self::Storm);
         let weather = Weather {
+            rain: if is_storm { 0.7 } else { 0.0 },
+            lightning: if is_storm { 1.0 } else { 0.0 },
             cloud_coverage: clouds,
             cloud_base: 1300.0,
             visibility_km: visibility,
             sun_heading: heading,
             sun_elevation: elevation,
+            ..Weather::default()
         };
         (weather, sea)
     }

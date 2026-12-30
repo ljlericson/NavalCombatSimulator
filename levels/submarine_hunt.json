@@ -68,30 +68,11 @@
       "ship": "type_26",
       "position": [
         -22000,
-        -1500
+        0
       ],
       "heading": 90,
       "loadout": "Submarine hunter",
       "group": "Sweeper"
-    },
-    {
-      "ship": "type_26",
-      "position": [
-        -22000,
-        1500
-      ],
-      "heading": 90,
-      "loadout": "Submarine hunter",
-      "group": "Sweeper"
-    },
-    {
-      "ship": "columbia",
-      "position": [
-        -12000,
-        8000
-      ],
-      "heading": 90,
-      "group": "Shadow"
     },
     {
       "ship": "columbia",
@@ -119,6 +100,15 @@
       ],
       "heading": 270,
       "group": "Red wolf three"
+    },
+    {
+      "ship": "columbia",
+      "position": [
+        20000,
+        -1500
+      ],
+      "heading": 270,
+      "group": "Red wolf four"
     }
   ],
   "groups": [
@@ -155,13 +145,6 @@
       ]
     },
     {
-      "name": "Shadow",
-      "side": "ally",
-      "radar": "passive",
-      "speed": 10,
-      "orders": []
-    },
-    {
       "name": "Red wolf one",
       "side": "enemy",
       "radar": "passive",
@@ -181,10 +164,25 @@
       "radar": "passive",
       "speed": 10,
       "orders": []
+    },
+    {
+      "name": "Red wolf four",
+      "side": "enemy",
+      "radar": "passive",
+      "speed": 10,
+      "orders": []
+    }
+  ],
+  "air_support": [
+    {
+      "side": "ally",
+      "aircraft": "p8_poseidon",
+      "sorties": 1,
+      "from": 270
     }
   ],
   "battle": {
-    "briefing": "Bring your supply ships to the exit. Nothing is on the radar, but enemy submarines were seen leaving port. Your escorts have their towed sonars out and defend themselves.",
+    "briefing": "Bring your supply ships to the exit. Nothing is on the radar, but enemy submarines were seen leaving port. Your escorts have their towed sonars out and defend themselves. A Poseidon patrol plane is ready at an airbase in the west: call it in where you expect the submarines.",
     "zones": [
       {
         "name": "Exit",
@@ -201,7 +199,7 @@
         "goal": {
           "kind": "reach",
           "zone": "Exit",
-          "share": 0.5,
+          "share": 0.75,
           "only": "supply"
         }
       },
@@ -209,7 +207,7 @@
         "side": "enemy",
         "goal": {
           "kind": "destroy",
-          "share": 0.6,
+          "share": 0.5,
           "only": "supply"
         }
       },
@@ -222,7 +220,7 @@
       }
     ],
     "taskforce": {
-      "points": 46,
+      "points": 34,
       "enemy_points": 0
     },
     "intel": "rough"

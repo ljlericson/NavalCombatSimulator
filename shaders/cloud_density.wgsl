@@ -12,7 +12,6 @@ var noise_sampler: sampler;
 const SHAPE_TILE = 4.5;
 const DETAIL_TILE = 0.5;
 const WEATHER_TILE = 23.0;
-const WIND = vec3f(0.02, 0.0, 0.008); // per second
 
 // How much light a full-density cloud blocks per layer thickness.
 const EXTINCTION = 28.0;
@@ -32,11 +31,15 @@ fn density(position: vec3f, detailed: bool) -> f32 {
     if height <= 0.0 || height >= 1.0 {
         return 0.0;
     }
-    let p = position / thickness() + WIND * frame.time;
+    // Towers lean with the wind, which is stronger higher up.
+    let carried = frame.cloud_drift + frame.wind * height * 18.0;
+    let p = (position - vec3f(carried.x, 0.0, carried.y)) / thickness();
 
     let weather_uv = vec3f(p.x, 0.0, p.z) / WEATHER_TILE;
     let weather = textureSampleLevel(shape_noise, noise_sampler, weather_uv, 0.0).g;
-    let coverage = saturate(frame.cloud_coverage + (weather - 0.5) * 1.6);
+    // Two sizes that don't fit into each other, so the pattern never repeats.
+    let other = textureSampleLevel(shape_noise, noise_sampler, weather_uv.zyx * 0.37 + 0.31, 0.0).g;
+    let coverage = saturate(frame.cloud_coverage + (weather - 0.5) * 1.7 + (other - 0.5) * 1.5);
 
     // Flat bottoms and rounded tops, which reach higher where there is more cloud.
     let top = mix(0.35, 1.0, coverage);
@@ -48,8 +51,11 @@ fn density(position: vec3f, detailed: bool) -> f32 {
     if detailed && result > 0.0 {
         let detail = textureSampleLevel(detail_noise, noise_sampler, p / DETAIL_TILE, 0.0).r;
         // Only thin parts are eroded; the core stays solid.
-        let erosion = (1.0 - detail) * 0.75 * (1.0 - result);
+        // Torn and wispy at the bottom, round on top.
+        let shreds = mix(detail, 1.0 - detail, saturate(height * 3.0));
+        let erosion = shreds * 0.9 * (1.0 - result);
         result = saturate((result - erosion) / (1.0 - erosion));
     }
-    return result;
+    // Small clouds between the large ones are only wisps.
+    return result * mix(0.12, 1.0, smoothstep(0.25, 0.6, coverage));
 }

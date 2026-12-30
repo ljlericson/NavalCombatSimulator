@@ -4,8 +4,10 @@
 pub mod commander;
 pub mod damage;
 pub mod decoys;
+pub mod evasion;
 pub mod fire_control;
 pub mod helicopters;
+pub mod planes;
 pub mod projectiles;
 pub mod random;
 pub mod scenario;
@@ -107,6 +109,7 @@ impl Battle {
         }
         let pictures = &self.pictures;
         helicopters::update(dt, fleet, pictures, seabed, projectiles, effects, random);
+        planes::update(dt, fleet, pictures, seabed, projectiles, effects, random);
         let impacts = projectiles.update(dt, fleet, seabed, &self.decoys, effects, random);
         projectiles.close_in_defence(dt, fleet, effects, random);
         for impact in impacts {
@@ -231,6 +234,18 @@ impl Battle {
         for (side, text) in answers {
             report(side, text);
         }
+        let answers = planes::update(
+            dt,
+            fleet,
+            &self.pictures,
+            seabed,
+            &mut self.projectiles,
+            &mut self.effects,
+            &mut self.random,
+        );
+        for (side, text) in answers {
+            report(side, text);
+        }
 
         let mut impacts = self.projectiles.update(
             dt,
@@ -252,8 +267,15 @@ impl Battle {
                     report(side.other(), "Missile shot down".into());
                 }
                 Impact::Aircraft { id, side } => {
-                    report(side.other(), "Enemy helicopter shot down".into());
-                    if let Some(text) = helicopters::shot_down(id, fleet, &mut self.effects) {
+                    let effects = &mut self.effects;
+                    let helicopter = helicopters::shot_down(id, fleet, effects);
+                    let kind = match helicopter {
+                        Some(_) => "helicopter",
+                        None => "patrol plane",
+                    };
+                    report(side.other(), format!("Enemy {kind} shot down"));
+                    let text = helicopter.or_else(|| planes::shot_down(id, fleet, effects));
+                    if let Some(text) = text {
                         report(side, text);
                     }
                 }
@@ -382,7 +404,8 @@ pub mod tests {
 
     const CALM: Sea = Sea {
         wave_length: 10.0,
-        wave_height: 0.1,
+        wave_height: 0.0,
+        direction: 0.0,
         time: 0.0,
         ripples: &[],
     };

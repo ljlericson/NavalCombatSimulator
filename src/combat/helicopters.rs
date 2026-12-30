@@ -13,10 +13,11 @@ use std::rc::Rc;
 
 use glam::{Quat, Vec2, Vec3};
 
+use crate::combat::evasion::{self, Evasion, Prey};
 use crate::combat::projectiles::{Projectile, Projectiles, Target, on_ship};
 use crate::combat::random::Random;
 use crate::combat::sensors::{self, Contact, Picture};
-use crate::combat::weapons::{Airframe, Munition, Role, Seeker};
+use crate::combat::weapons::{Airframe, Munition, Role};
 use crate::data::{ShipClass, Side, limits};
 use crate::effects::Effects;
 use crate::fleet::Fleet;
@@ -86,8 +87,6 @@ const RESPECT: f32 = 45_000.0;
 const AHEAD: f32 = 12_000.0;
 const LEFT_BEHIND: f32 = 26_000.0;
 
-/// Metres at which its crew is warned of a missile that comes at it.
-const MISSILE_WARNING: f32 = 12_000.0;
 /// The same as above while it dodges one: metres above the sea and above land,
 /// metres per second squared, metres per second, and radians per second.
 const EVASIVE_HEIGHT: f32 = 12.0;
@@ -98,18 +97,8 @@ const EVASIVE_TURN: f32 = 1.2;
 /// How quickly it swings from one side to the other, in radians per second.
 /// Faster than this, it would only shake.
 const WEAVE: f32 = 0.6;
-/// Seconds that it goes on dodging when no missile is left.
-const CALM_DOWN: f32 = 3.0;
-/// The chance that a missile can't follow the last sharp turn, at full speed,
-/// and seconds before it arrives at which the turn has to come.
+/// The chance that a missile can't follow the last sharp turn, at full speed.
 const DODGE: f32 = 0.35;
-const LAST_TURN: f32 = 2.5;
-/// Rounds of chaff and of flares that it releases at once, and seconds until the
-/// next.
-const DECOYS: u32 = 2;
-const NEXT_DECOYS: f32 = 3.0;
-/// They are smaller than those of ships, so they work this much worse.
-const DECOY_SIZE: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -150,8 +139,7 @@ pub struct Helicopter {
     /// Seconds.
     pub fuel: f32,
     pub load: Vec<(Rc<Munition>, u32)>,
-    /// Chaff and flares.
-    pub decoys: Vec<(Rc<Munition>, u32)>,
+    pub evasion: Evasion,
     pub reloads: u32,
     pub strike: Option<Strike>,
     side: Side,
@@ -165,12 +153,6 @@ pub struct Helicopter {
     /// Seconds that it has been hovering with its sonar.
     dipping: f32,
     next_shot: f32,
-    /// Seconds that it goes on dodging, and where the missile came from.
-    evading: f32,
-    threat: Vec2,
-    next_decoys: f32,
-    /// The missiles that it has tried to outturn, by their ids.
-    dodged: Vec<u32>,
 }
 
 /// What it does at the moment, for the player.
@@ -201,7 +183,7 @@ impl Helicopter {
             rotor: 0.0,
             fuel: airframe.endurance,
             load: airframe.load.clone(),
-            decoys: airframe.decoys.clone(),
+            evasion: Evasion::new(&airframe),
             reloads: airframe.reloads,
             airframe,
             strike: None,
@@ -213,10 +195,6 @@ impl Helicopter {
             leg: home as u32 * 5,
             dipping: 0.0,
             next_shot: 0.0,
-            evading: 0.0,
-            threat: Vec2::ZERO,
-            next_decoys: 0.0,
-            dodged: Vec::new(),
         };
         helicopter.stand_on(ship);
         helicopter
@@ -237,9 +215,7 @@ impl Helicopter {
 
     /// Is this a missile that comes at it, and close enough to be noticed?
     pub fn is_chased_by(&self, missile: &Projectile) -> bool {
-        self.is_airborne()
-            && matches!(missile.target, Target::Missile(id) if Some(id) == self.flight)
-            && missile.position.distance(self.position) < MISSILE_WARNING
+        self.is_airborne() && evasion::is_chased(self.flight, self.position, missile)
     }
 
     pub fn is_lost(&self) -> bool {
@@ -272,7 +248,7 @@ impl Helicopter {
             State::Ready | State::Lost => Activity::OnDeck,
             State::Serviced(_) => Activity::Serviced,
             State::Starting(_) => Activity::Starting,
-            State::Airborne if self.evading > 0.0 => Activity::Evading,
+            State::Airborne if self.evasion.is_active() => Activity::Evading,
             State::Airborne if self.is_returning => Activity::Returning,
             State::Airborne if self.strike.is_some() && self.dipping > 0.0 => Activity::Locating,
             State::Airborne if self.strike.is_some() => Activity::Attacking,
@@ -321,7 +297,7 @@ impl Helicopter {
 
     /// Fly towards a place that moves, at this height.
     fn fly(&mut self, dt: f32, goal: Vec2, drift: Vec2, height: f32, heading: Option<f32>) {
-        let (acceleration, most_climb, most_turn) = match self.evading > 0.0 {
+        let (acceleration, most_climb, most_turn) = match self.evasion.is_active() {
             true => (EVASIVE_ACCELERATION, EVASIVE_CLIMB, EVASIVE_TURN),
             false => (ACCELERATION, CLIMB, TURN),
         };
@@ -509,7 +485,7 @@ fn step(
             if *left <= 0.0 {
                 helicopter.state = State::Ready;
                 helicopter.fuel = helicopter.airframe.endurance;
-                helicopter.decoys = helicopter.airframe.decoys.clone();
+                helicopter.evasion = Evasion::new(&helicopter.airframe);
                 let full = helicopter.airframe.load.iter();
                 let mut pairs = full.zip(&helicopter.load);
                 let is_full = pairs.all(|((_, full), (_, left))| full == left);
@@ -536,7 +512,6 @@ fn step(
     helicopter.rotor += dt;
     helicopter.fuel -= dt;
     helicopter.next_shot -= dt;
-    helicopter.next_decoys -= dt;
     if helicopter.fuel <= 0.0 {
         helicopter.crash(effects);
         return Some("ran out of fuel".into());
@@ -550,10 +525,9 @@ fn step(
         helicopter.is_clear = helicopter.position.y > deck.y + 12.0;
         return None;
     }
-    let was_evading = helicopter.evading > 0.0;
-    helicopter.evading -= dt;
-    let is_chased = helicopter.watch_missiles(projectiles, effects, random);
-    if helicopter.evading > 0.0 {
+    let was_evading = helicopter.evasion.is_active();
+    let is_chased = helicopter.watch_missiles(dt, projectiles, effects, random);
+    if helicopter.evasion.is_active() {
         helicopter.evade(dt, seabed);
         helicopter.keep_above_ground(seabed);
         return (is_chased && !was_evading).then(|| "has a missile coming at it, evading".into());
@@ -683,88 +657,37 @@ fn search(
 }
 
 impl Helicopter {
-    /// Look for missiles that come at it, and release decoys once they are close.
-    /// Returns whether there are any.
+    /// Returns whether any come at it.
     fn watch_missiles(
         &mut self,
+        dt: f32,
         projectiles: &mut Projectiles,
         effects: &mut Effects,
         random: &mut Random,
     ) -> bool {
-        let here = self.position;
-        let chasing = projectiles.flying.iter_mut();
-        let mut chasing: Vec<_> = chasing.filter(|p| self.is_chased_by(p)).collect();
-        let distance = |missile: &Projectile| missile.position.distance(here);
-        chasing.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
-        let Some(nearest) = chasing.first() else {
-            self.dodged.clear();
-            return false;
+        // It is hard to dodge something from a standstill.
+        let speed = Vec2::new(self.velocity.x, self.velocity.z).length();
+        let prey = Prey {
+            flight: self.flight,
+            position: self.position,
+            velocity: self.velocity,
+            dodge: DODGE * (speed / self.airframe.speed).min(1.0),
         };
-        self.threat = nearest.flat();
-        self.evading = CALM_DOWN;
-        if self.dipping > 0.0 {
+        let evasion = &mut self.evasion;
+        let is_chased = evasion.watch(dt, &prey, projectiles, effects, random);
+        if is_chased && self.dipping > 0.0 {
             // It drops its sonar, and looks again later.
             self.dipping = 0.0;
             if let Some(strike) = &mut self.strike {
                 strike.tries = strike.tries.saturating_sub(1);
             }
         }
-
-        // It is hard to dodge something from a standstill.
-        let speed = Vec2::new(self.velocity.x, self.velocity.z).length();
-        let share = (speed / self.airframe.speed).min(1.0);
-        for missile in &mut chasing {
-            let time = distance(missile) / missile.munition.speed;
-            if time < LAST_TURN && !self.dodged.contains(&missile.id) {
-                self.dodged.push(missile.id);
-                if random.chance(DODGE * share) {
-                    missile.spoil();
-                }
-            }
-        }
-
-        if self.next_decoys > 0.0 {
-            return true;
-        }
-        // The range of the decoys says how close a missile has to be.
-        let nearest = distance(chasing[0]);
-        let mut range = 0.0_f32;
-        let mut release = |seeker: Seeker| {
-            let mut decoys = self.decoys.iter_mut();
-            let found = decoys.find(|(decoy, count)| {
-                decoy.seeker == seeker && *count > 0 && nearest < decoy.range
-            });
-            found.map_or(0.0, |(decoy, count)| {
-                *count = count.saturating_sub(DECOYS);
-                range = range.max(decoy.range);
-                decoy.hit_chance * DECOY_SIZE
-            })
-        };
-        let (chaff, flares) = (release(Seeker::Radar), release(Seeker::Infrared));
-        if chaff == 0.0 && flares == 0.0 {
-            return true;
-        }
-        self.next_decoys = NEXT_DECOYS;
-        // They stay behind while the helicopter flies on.
-        let bloom = here - self.velocity * 0.4 + Vec3::Y * 2.0;
-        effects.aircraft_decoys(bloom, self.velocity, chaff > 0.0, flares > 0.0);
-        for missile in chasing {
-            let chance = match missile.munition.seeker {
-                Seeker::Radar => chaff,
-                Seeker::Infrared => flares,
-                Seeker::Both => chaff * flares,
-                Seeker::Sound => 0.0,
-            };
-            if distance(missile) < range && random.chance(chance) {
-                missile.distract(bloom);
-            }
-        }
-        true
+        is_chased
     }
 
     /// Low and fast, across the way of the missile, and never straight on.
     fn evade(&mut self, dt: f32, seabed: &Seabed) {
-        let away = (self.flat() - self.threat).normalize_or(Vec2::X);
+        let away = (self.flat() - self.evasion.threat).normalize_or(Vec2::X);
         let course = Vec2::new(self.velocity.x, self.velocity.z);
         let across = match away.perp().dot(course) < 0.0 {
             true => -away.perp(),
@@ -1002,7 +925,7 @@ pub fn suggest_patrol(fleet: &Fleet, group: usize, picture: &Picture) -> Option<
 mod tests {
     use super::*;
     use crate::combat::commander::Commander;
-    use crate::combat::fire_control::Purpose;
+    use crate::combat::fire_control::{Carrier, Purpose};
     use crate::combat::tests::{Game, board, duel, hunt_from_the_air, order};
 
     /// Run until something is true. Returns the minutes that it took.
@@ -1034,7 +957,10 @@ mod tests {
             order(&mut game.fleet, 0, &format!("attack contact {contact}"));
             game.run(20.0);
             let request = game.ask().expect("asks for permission");
-            let plan = request.options.iter().find(|plan| plan.by_air);
+            let plan = request
+                .options
+                .iter()
+                .find(|plan| plan.by == Carrier::Helicopters);
             let mut plan = plan.expect("the helicopter can do it").clone();
             assert_eq!(game.fleet.helicopters[0].rounds("mk46"), 3);
             plan.count = 3;
@@ -1092,7 +1018,11 @@ mod tests {
         order(&mut game.fleet, 0, &format!("attack contact {contact}"));
         game.run(2.0);
         let request = game.ask().expect("asks for permission");
-        let plan = request.options.iter().find(|plan| plan.by_air).cloned();
+        let plan = request
+            .options
+            .iter()
+            .find(|plan| plan.by == Carrier::Helicopters)
+            .cloned();
         let plan = plan.expect("the helicopter can do it");
         assert_eq!((plan.munition.id.as_str(), plan.count), ("penguin", 2));
         game.battle.approve(request.id, &plan, &mut game.fleet);
@@ -1151,7 +1081,10 @@ mod tests {
         order(&mut game.fleet, 0, &format!("attack contact {contact}"));
         game.run(2.0);
         let request = game.ask().expect("asks for permission");
-        let plan = request.options.iter().find(|plan| plan.by_air);
+        let plan = request
+            .options
+            .iter()
+            .find(|plan| plan.by == Carrier::Helicopters);
         let plan = plan.expect("the helicopter can do it").clone();
         game.battle.approve(request.id, &plan, &mut game.fleet);
         assert!(game.fleet.helicopters[0].strike.is_some());
@@ -1253,7 +1186,7 @@ mod tests {
             game.fleet.ships[1].equipment.mounts.clear();
             game.run(2.0);
             if !has_decoys {
-                game.fleet.helicopters[0].decoys.clear();
+                game.fleet.helicopters[0].evasion.decoys.clear();
             }
             let target = Target::Missile(game.fleet.helicopters[0].flight().unwrap());
             let near = game.fleet.helicopters[0].position.with_y(20.0);
@@ -1277,6 +1210,7 @@ mod tests {
             let helicopter = &game.fleet.helicopters[0];
             alive += u32::from(!helicopter.is_lost());
             left += helicopter
+                .evasion
                 .decoys
                 .iter()
                 .map(|(_, count)| count)

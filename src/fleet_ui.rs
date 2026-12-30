@@ -1,11 +1,12 @@
-//! The list of the player's groups: what each of them is doing and how it is,
-//! and the quickest way to give it orders.
+//! The list of the player's groups, and of the plane that was called in: what
+//! each of them is doing and how it is, and the quickest way to give it orders.
 
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, FontId, Rect, ScrollArea, Sense, Ui, vec2};
 
 use crate::combat::fire_control::Answer;
-use crate::command::{Command, order_text};
+use crate::combat::planes::{Activity, ITSELF};
+use crate::command::{Command, order_text, plane_doing};
 use crate::data::Side;
 use crate::orders::{Depth, SonarMode};
 use crate::scene::Scene;
@@ -21,7 +22,9 @@ pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
     let groups: Vec<usize> = (0..scene.fleet.groups.len())
         .filter(|&group| scene.may_command(group) && scene.fleet.center(group).is_some())
         .collect();
-    if groups.is_empty() {
+    let plane = scene.fleet.plane_of(Side::Ally);
+    let has_plane = plane.is_some_and(|plane| plane.is_called());
+    if groups.is_empty() && !has_plane {
         return;
     }
     let height = (context.content_rect().height() - MAP_ROOM).max(HEIGHT * 2.0);
@@ -41,6 +44,15 @@ pub fn show(context: &egui::Context, scene: &mut Scene, command: &mut Command) {
                         }
                         if card.double_clicked() {
                             command.look_at(group, scene);
+                        }
+                    }
+                    if has_plane {
+                        let card = plane_card(ui, scene, command);
+                        if card.as_ref().is_some_and(|card| card.clicked()) {
+                            command.select_plane();
+                        }
+                        if card.is_some_and(|card| card.double_clicked()) {
+                            command.look_at_plane(scene);
                         }
                     }
                 });
@@ -72,29 +84,24 @@ fn news(index: usize, scene: &Scene) -> Option<(String, Color32)> {
         .then(|| ("Asks for permission to fire".into(), SELECTED_COLOR))
 }
 
+/// What a card shows.
+struct Card {
+    name: String,
+    is_selected: bool,
+    /// What it is doing.
+    doing: String,
+    /// Shown instead, if there are any.
+    news: Option<(String, Color32)>,
+    /// From right to left.
+    tags: Vec<(&'static str, Color32)>,
+    /// How full each of the bars is, its colour, and what is behind it.
+    bars: Vec<(f32, Color32, Color32)>,
+}
+
 fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Response {
     let group = &scene.fleet.groups[index];
     let ships = || group.members.iter().map(|&ship| &scene.fleet.ships[ship]);
-    let is_selected = command.selected_group() == Some(index);
-    let news = news(index, scene);
 
-    let size = vec2(ui.available_width(), HEIGHT);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let painter = ui.painter_at(rect);
-    let fill = match (is_selected, response.hovered()) {
-        (true, _) => theme::CHOSEN.gamma_multiply(0.75).to_opaque(),
-        (_, true) => theme::CARD_HOVERED,
-        _ => theme::CARD,
-    };
-    painter.rect_filled(rect, 2.0, fill);
-    let strip = match &news {
-        Some((_, color)) => *color,
-        None if is_selected => SELECTED_COLOR,
-        None => theme::EDGE,
-    };
-    painter.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, HEIGHT)), 0.0, strip);
-
-    // What it is up to, from right to left.
     let mut tags: Vec<(&str, Color32)> = Vec::new();
     if group.attack.is_some() {
         tags.push(("ATTACK", ENEMY_COLOR));
@@ -115,9 +122,89 @@ fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Re
             Depth::Surface => ("SURFACE", theme::DIM),
         });
     }
+
+    let count = group.members.len();
+    let what = if count == 1 { "ship" } else { "ships" };
+    let doing = group.orders().next();
+    let doing = doing.map_or("waiting for orders".into(), |order| {
+        order_text(order, index, &scene.fleet)
+    });
+    // One bar for each ship.
+    let bars = ships().map(|ship| {
+        let hull = if ship.damage.is_out_of_action() {
+            0.0
+        } else {
+            ship.damage.hull.clamp(0.0, 1.0)
+        };
+        let color = if hull > 0.6 {
+            theme::GOOD
+        } else {
+            SELECTED_COLOR
+        };
+        (hull, color, theme::DANGER)
+    });
+    let card = Card {
+        name: group.name.clone(),
+        is_selected: command.selected_group() == Some(index),
+        doing: format!("{count} {what}, {doing}"),
+        news: news(index, scene),
+        tags,
+        bars: bars.collect(),
+    };
+    draw(ui, &card)
+}
+
+/// The plane from the airbase, while it is one of the groups.
+fn plane_card(ui: &mut Ui, scene: &Scene, command: &Command) -> Option<egui::Response> {
+    let plane = scene.fleet.plane_of(Side::Ally)?;
+    let requests = &scene.battle.fire.requests;
+    let asks = requests
+        .iter()
+        .any(|request| request.side == Side::Ally && request.group == ITSELF);
+    let news = match plane.activity() {
+        Activity::Evading | Activity::Lost => Some((plane_doing(plane), ENEMY_COLOR)),
+        _ if asks => Some(("Asks for permission to fire".into(), SELECTED_COLOR)),
+        _ => None,
+    };
+    let mut tags: Vec<(&str, Color32)> = Vec::new();
+    if plane.attack.is_some() || plane.strike.is_some() {
+        tags.push(("ATTACK", ENEMY_COLOR));
+    }
+    if plane.is_airborne() {
+        tags.push(("RADAR", theme::ACCENT));
+    }
+    // How long it can stay.
+    let fuel = (plane.fuel / plane.airframe.endurance).clamp(0.0, 1.0);
+    let card = Card {
+        name: plane.airframe.name.clone(),
+        is_selected: command.is_plane_selected(),
+        doing: plane_doing(plane),
+        news,
+        tags,
+        bars: vec![(fuel, theme::ACCENT, theme::EDGE)],
+    };
+    Some(draw(ui, &card))
+}
+
+fn draw(ui: &mut Ui, card: &Card) -> egui::Response {
+    let size = vec2(ui.available_width(), HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter_at(rect);
+    let fill = match (card.is_selected, response.hovered()) {
+        (true, _) => theme::CHOSEN.gamma_multiply(0.75).to_opaque(),
+        (_, true) => theme::CARD_HOVERED,
+        _ => theme::CARD,
+    };
+    painter.rect_filled(rect, 2.0, fill);
+    let strip = match &card.news {
+        Some((_, color)) => *color,
+        None if card.is_selected => SELECTED_COLOR,
+        None => theme::EDGE,
+    };
+    painter.rect_filled(Rect::from_min_size(rect.min, vec2(3.0, HEIGHT)), 0.0, strip);
     let mut right = rect.right() - 6.0;
-    for (text, color) in tags {
-        right = theme::tag(&painter, egui::pos2(right, rect.top() + 6.0), text, color) - 3.0;
+    for (text, color) in &card.tags {
+        right = theme::tag(&painter, egui::pos2(right, rect.top() + 6.0), text, *color) - 3.0;
     }
 
     let left = rect.left() + 11.0;
@@ -127,44 +214,23 @@ fn card(ui: &mut Ui, index: usize, scene: &Scene, command: &Command) -> egui::Re
         let galley = painter.layout_job(job);
         painter.galley(egui::pos2(left, rect.top() + y), galley, color);
     };
-    let name = if is_selected {
-        SELECTED_COLOR
-    } else {
-        Color32::WHITE
+    let (name, words) = match card.is_selected {
+        true => (SELECTED_COLOR, theme::TEXT),
+        false => (Color32::WHITE, theme::DIM),
     };
-    line(group.name.clone(), theme::display(14.0), name, 4.0, right);
-    let (text, color) = news.unwrap_or_else(|| {
-        let count = group.members.len();
-        let what = if count == 1 { "ship" } else { "ships" };
-        let doing = group.orders().next();
-        let doing = doing.map_or("waiting for orders".into(), |order| {
-            order_text(order, index, &scene.fleet)
-        });
-        let color = if is_selected { theme::TEXT } else { theme::DIM };
-        (format!("{count} {what}, {doing}"), color)
-    });
+    line(card.name.clone(), theme::display(14.0), name, 4.0, right);
+    let (text, color) = card.news.clone().unwrap_or((card.doing.clone(), words));
     let small = FontId::proportional(12.5);
     line(text, small, color, 24.0, rect.right() - 6.0);
 
-    // One bar for each ship.
-    let count = group.members.len() as f32;
+    let count = card.bars.len() as f32;
     let width = (rect.width() - 17.0 - (count - 1.0) * 3.0) / count;
-    for (i, ship) in ships().enumerate() {
+    for (i, (share, color, behind)) in card.bars.iter().enumerate() {
         let at = egui::pos2(left + i as f32 * (width + 3.0), rect.bottom() - 7.0);
         let bar = Rect::from_min_size(at, vec2(width, 3.0));
-        let hull = if ship.damage.is_out_of_action() {
-            0.0
-        } else {
-            ship.damage.hull.clamp(0.0, 1.0)
-        };
-        painter.rect_filled(bar, 1.0, theme::DANGER);
-        let left = Rect::from_min_size(at, vec2(width * hull, 3.0));
-        let color = if hull > 0.6 {
-            theme::GOOD
-        } else {
-            SELECTED_COLOR
-        };
-        painter.rect_filled(left, 1.0, color);
+        painter.rect_filled(bar, 1.0, *behind);
+        let full = Rect::from_min_size(at, vec2(width * share, 3.0));
+        painter.rect_filled(full, 1.0, *color);
     }
     response.on_hover_text("Click to give orders, double click to look at it")
 }
